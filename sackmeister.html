@@ -1586,6 +1586,20 @@ const Net = {
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 function genCode() { let s = ''; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
 function peerAvailable() { return typeof Peer !== 'undefined'; }
+/** STUN/TURN-Server: STUN findet die öffentliche Adresse, TURN leitet weiter, wenn eine direkte
+    Verbindung (z. B. hinter strengen Routern) nicht klappt. */
+const PEER_OPTS = {
+  debug: 1,
+  config: {
+    iceServers: [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+      { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+    ],
+    sdpSemantics: 'unified-plan'
+  }
+};
+const HOST_TIMEOUT = 20000;     // Host trennt Clients ohne Lebenszeichen nach 20 s
+const CLIENT_TIMEOUT = 15000;   // Client gibt nach 15 s ohne Host-Daten auf
 
 /** Alle Verbindungen schließen und zurück in den Solo-Zustand */
 function netReset() {
@@ -1632,7 +1646,7 @@ function hostCreateRoom() {
 }
 function tryOpenHostPeer(attempt) {
   const code = genCode();
-  const peer = new Peer(PEER_PREFIX + code);
+  const peer = new Peer(PEER_PREFIX + code, PEER_OPTS);
   Net.peer = peer;
   peer.on('open', () => {
     if (Net.peer !== peer) return;
@@ -1757,7 +1771,7 @@ function netTick(dt) {
   if (Net.role === 'host') {
     Net.pingAcc += dt;
     if (Net.pingAcc >= 2) { Net.pingAcc = 0; if (mode !== 'game') broadcast({ t: 'ping' }); }
-    for (const e of Array.from(Net.conns.values())) if (now - e.lastSeen > 12000) hostDropConn(e.conn, 'hat die Verbindung verloren.');
+    for (const e of Array.from(Net.conns.values())) if (now - e.lastSeen > HOST_TIMEOUT) hostDropConn(e.conn, 'hat die Verbindung verloren.');
     if (mode === 'game' && G && !G.over) {
       Net.sendAcc += dt;
       if (Net.sendAcc >= NET_RATE) {
@@ -1777,7 +1791,7 @@ function netTick(dt) {
   } else if (Net.role === 'client') {
     Net.pingAcc += dt;
     if (Net.pingAcc >= 2) { Net.pingAcc = 0; if (mode !== 'game') netSendHost({ t: 'ping' }); }
-    if (Net.hostConn && Net.hostConn.open && (mode === 'lobby' || mode === 'game') && now - Net.lastHostMsg > 10000) hostLost();
+    if (Net.hostConn && Net.hostConn.open && (mode === 'lobby' || mode === 'game') && now - Net.lastHostMsg > CLIENT_TIMEOUT) hostLost();
   }
 }
 
@@ -1796,10 +1810,10 @@ function clientJoin(code) {
   el('lobbyCode').textContent = code;
   setLobbyStatus('Verbinde mit Raum ' + code + ' …');
   renderLobby();
-  const peer = new Peer();
+  const peer = new Peer(PEER_OPTS);
   Net.peer = peer;
   Net.joinTimer = setTimeout(() => {
-    if (Net.peer === peer && Net.role === 'client' && !(Net.hostConn && Net.hostConn.open)) failToMenu('Keine Verbindung', 'Der Raum „' + code + '“ konnte nicht erreicht werden.');
+    if (Net.peer === peer && Net.role === 'client' && !(Net.hostConn && Net.hostConn.open)) failToMenu('Keine Verbindung', 'Der Raum „' + code + '“ konnte nicht erreicht werden. Ist der Host noch in der Lobby? In Schul- oder Firmennetzen blockiert die Firewall oft WebRTC – dann Handy-Hotspot probieren.');
   }, 15000);
   peer.on('open', () => {
     if (Net.peer !== peer) return;
@@ -3148,34 +3162,39 @@ function runSteps(dt, maxSteps) {
   }
   if (steps >= maxSteps) acc = 0;
 }
+let lastRaf = 0;   // Zeitpunkt des letzten echten Animationsframes
 function frame(now) {
   requestAnimationFrame(frame);
+  lastRaf = performance.now();
   const dt = Math.max(0, (now - lastT) / 1000);
   lastT = now;
   runSteps(dt, 8);
   try { render(Math.min(dt, 0.1)); } catch (e) { console.error('Fehler beim Zeichnen:', e); }
 }
 
-/** Hintergrund-Takt: Browser drosseln requestAnimationFrame in versteckten Tabs.
-    Ein kleiner Worker hält Host-Simulation und Netzwerk am Laufen. */
+/** Ersatz-Takt: Browser stoppen requestAnimationFrame in Hintergrund-Tabs und verdeckten Fenstern
+    (z. B. wenn man in der Lobby zu Discord wechselt). Dann würden Pings ausbleiben und die
+    Verbindung abbrechen. Ein Worker tickt alle 50 ms und übernimmt, sobald rAF stockt. */
+function backupTick() {
+  if (performance.now() - lastRaf < 250) return; // rAF läuft normal
+  const now = performance.now();
+  const dt = Math.max(0, (now - lastT) / 1000);
+  lastT = now;
+  runSteps(dt, 20);
+}
 function setupBackgroundTicker() {
   let worker = null;
   try {
-    const src = 'let id=null;onmessage=function(e){if(e.data==="start"&&!id)id=setInterval(function(){postMessage(0)},50);if(e.data==="stop"){clearInterval(id);id=null;}};';
+    const src = 'setInterval(function(){postMessage(0)},50);';
     worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-    worker.onmessage = () => {
-      if (!document.hidden) return;
-      const now = performance.now();
-      const dt = Math.max(0, (now - lastT) / 1000);
-      lastT = now;
-      runSteps(dt, 20);
-    };
-  } catch (e) { worker = null; }
+    worker.onmessage = backupTick;
+  } catch (e) {
+    worker = null;
+    setInterval(backupTick, 100); // Notlösung ohne Worker (wird im Hintergrund stärker gedrosselt)
+  }
   document.addEventListener('visibilitychange', () => {
-    lastT = performance.now();
     // Solo: beim Wegklicken automatisch pausieren
     if (document.hidden && Net.role === 'solo' && mode === 'game' && !pauseOpen) togglePause();
-    if (worker) worker.postMessage(document.hidden ? 'start' : 'stop');
   });
 }
 

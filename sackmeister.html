@@ -137,6 +137,7 @@
   .lv-hint { font-size: 22px; text-shadow: 2px 2px 0 #000; }
   .toast { font-size: 20px; border-width: 3px; box-shadow: 4px 4px 0 #000; }
   .pip { height: 10px; }
+  #btnPauseHud { position: absolute; right: 16px; bottom: 16px; pointer-events: auto; z-index: 2; }
 </style>
 </head>
 <body>
@@ -154,6 +155,9 @@
       <div class="btn-row">
         <button id="btnSolo" class="btn big">⚔ Solo spielen</button>
         <button id="btnHost" class="btn big">🏰 Raum erstellen</button>
+      </div>
+      <div class="btn-row hidden" id="continueRow">
+        <button id="btnContinue" class="btn big">▶ Run fortsetzen</button>
       </div>
       <div class="btn-row">
         <input id="codeInput" maxlength="5" placeholder="RAUM-CODE" autocomplete="off">
@@ -178,6 +182,9 @@
       <div class="label">Spieler (<span id="lobbyCount">0</span>/10)</div>
       <ul id="lobbyList" class="plist"></ul>
       <div id="lobbyStatus" class="hint"></div>
+      <div class="btn-row hidden" id="resumeRow">
+        <button id="btnResumeRun" class="btn alt big">📂 Gespeicherten Run fortsetzen</button>
+      </div>
       <div class="btn-row">
         <button id="btnLeaveLobby" class="btn alt big">Verlassen</button>
         <button id="btnStart" class="btn big">Spiel starten</button>
@@ -199,7 +206,13 @@
   <div id="saveio" class="screen hidden">
     <div class="panel" style="max-width:560px">
       <h2>💾 Spielstand</h2>
-      <div class="hint" style="text-align:left">Kopiere den Text, um deinen Spielstand zu sichern. Zum Laden Text einfügen und „Importieren“ klicken (überschreibt den aktuellen Stand).</div>
+      <div class="hint" style="text-align:left">Als Datei sichern: enthält Goldsäcke, Werkstatt, Statistiken und den gespeicherten Run. Die Datei kannst du z. B. in dein GitHub-Repo hochladen.</div>
+      <div class="btn-row">
+        <button id="btnFileSave" class="btn big">⬇ Als Datei speichern</button>
+        <button id="btnFileLoad" class="btn alt big">⬆ Datei laden</button>
+        <input type="file" id="fileInput" accept=".json,application/json" class="hidden">
+      </div>
+      <div class="hint" style="text-align:left;margin-top:16px">Oder als Text: kopieren zum Sichern, einfügen und „Importieren“ zum Laden (ohne Run, überschreibt den aktuellen Stand).</div>
       <textarea id="saveText" spellcheck="false"></textarea>
       <div class="btn-row">
         <button id="btnSaveCopy" class="btn alt">📋 Kopieren</button>
@@ -221,13 +234,20 @@
 
   <!-- Pause -->
   <div id="pause" class="overlay hidden">
-    <div class="panel" style="max-width:380px;text-align:center">
-      <h2>Pause</h2>
+    <div class="panel" style="max-width:480px;text-align:center">
+      <h2>⏸ Pause</h2>
       <div id="pauseHint" class="hint"></div>
-      <div class="btn-row"><button id="btnResume" class="btn big">Weiter</button></div>
+      <div class="btn-row"><button id="btnResume" class="btn big">▶ Weiter</button></div>
+      <div class="btn-row" id="pauseSaveRow">
+        <button id="btnSaveRun" class="btn alt big">💾 Speichern</button>
+        <button id="btnSaveQuit" class="btn alt big">💾 Speichern &amp; Menü</button>
+      </div>
       <div class="btn-row"><button id="btnQuit" class="btn alt big">Aufgeben</button></div>
     </div>
   </div>
+
+  <!-- Pause-Knopf im Spiel -->
+  <button id="btnPauseHud" class="btn alt hidden">⏸ Pause</button>
 
   <!-- Spielende -->
   <div id="endscreen" class="screen hidden">
@@ -654,7 +674,9 @@ function newRun(defs) {
     time: 0, players: [], alive: [], trolls: [], gems: [], golds: [], rocks: [], axes: [], stomps: [],
     teamXP: 0, level: 1, xpNeed: 10, kills: 0, goldRun: 0, combo: 0, comboT: 0, bestCombo: 0, warcry: 0,
     nextId: 1, spawnAcc: 0, nextElite: 60, hordeT: 45, boss: null, bossSpawned: false,
-    over: false, winT: 0, slowT: 0, beamT: 0, events: [], evCount: {}
+    over: false, winT: 0, slowT: 0, beamT: 0, events: [], evCount: {},
+    paused: '',                                       // Name des Spielers, der pausiert hat ('' = läuft)
+    runId: Math.random().toString(36).slice(2, 10)    // ordnet gespeicherte Runs diesem Run zu
   };
   defs.forEach((d, i) => G.players.push(makePlayer(d, i, defs.length)));
   G.alive = G.players.slice();
@@ -1355,6 +1377,7 @@ function checkEnd(dt) {
 function endRun(win, reason) {
   if (!G || G.over) return;
   G.over = true;
+  clearRunSave(G.runId); // beendeter Run kann nicht mehr fortgesetzt werden
   if (win) { G.goldRun += G.golds.length; G.golds.length = 0; } // restliches Gold automatisch einsammeln
   const res = {
     win, reason: reason || (win ? 'Der Bergkönig ist gefallen!' : ''),
@@ -1363,6 +1386,115 @@ function endRun(win, reason) {
   };
   broadcast({ t: 'end', res });
   onRunEnded(res);
+}
+
+/* --- Run speichern & fortsetzen (nur Host/Solo, im localStorage) --- */
+const RUN_KEY = 'sackmeister_run';
+const RUN_VERSION = 1;
+function serializeRun() {
+  const R = v => Math.round(v * 10) / 10;
+  return {
+    v: RUN_VERSION, runId: G.runId, savedAt: Date.now(), multi: G.players.length > 1,
+    g: {
+      time: R(G.time), level: G.level, teamXP: R(G.teamXP), xpNeed: G.xpNeed, kills: G.kills, goldRun: G.goldRun,
+      bestCombo: G.bestCombo, warcry: G.warcry, nextElite: R(G.nextElite), hordeT: R(G.hordeT), bossSpawned: G.bossSpawned
+    },
+    players: G.players.map(p => ({
+      name: p.name, cls: p.cls, x: R(p.x), y: R(p.y), hp: R(p.hp), down: p.down,
+      weapons: Object.assign({}, p.weapons), pass: Object.assign({}, p.pass),
+      rerolls: p.rerolls, kills: p.kills, dmgDone: Math.round(p.dmgDone), pendingLevels: p.pendingLevels
+    })),
+    trolls: G.trolls.filter(t => !t.dead).map(t => [t.ti, R(t.x), R(t.y), R(t.hp), R(t.maxHp), t.phase, R(t.stompCd), R(t.summonCd)]),
+    gems: G.gems.map(g => [R(g.x), R(g.y), g.v]),
+    golds: G.golds.map(g => [R(g.x), R(g.y)])
+  };
+}
+function saveRun(manual) {
+  if (!G || G.over || Net.role === 'client') return false;
+  try {
+    localStorage.setItem(RUN_KEY, JSON.stringify(serializeRun()));
+    if (manual) toast('💾 Run gespeichert (Level ' + G.level + ', ' + fmtTime(G.time) + ')');
+    return true;
+  } catch (e) {
+    toast('⚠ Run konnte nicht gespeichert werden.');
+    return false;
+  }
+}
+function loadRunSave() {
+  try {
+    const raw = localStorage.getItem(RUN_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return d && d.g && typeof d.g === 'object' && Array.isArray(d.players) ? d : null;
+  } catch (e) { return null; }
+}
+function clearRunSave(runId) {
+  const d = loadRunSave();
+  if (!d || (runId && d.runId !== runId)) return;
+  try { localStorage.removeItem(RUN_KEY); } catch (e) { /* egal */ }
+}
+/** Gespeicherten Run aufbauen. defs = aktuelle Spieler; Zuordnung über Name, dann Klasse. */
+function restoreRun(data, defs) {
+  newRun(defs);
+  const num = (v, d) => (Number.isFinite(+v) ? +v : d);
+  const arr = v => (Array.isArray(v) ? v : []);
+  const g = data.g || {};
+  G.time = clamp(num(g.time, 0), 0, MAX_TIME - 5);
+  G.level = Math.max(1, num(g.level, 1) | 0);
+  G.teamXP = Math.max(0, num(g.teamXP, 0));
+  G.xpNeed = Math.max(1, num(g.xpNeed, xpForLevel(G.level, defs.length)));
+  G.kills = Math.max(0, num(g.kills, 0) | 0);
+  G.goldRun = Math.max(0, num(g.goldRun, 0) | 0);
+  G.bestCombo = Math.max(0, num(g.bestCombo, 0) | 0);
+  G.warcry = clamp(num(g.warcry, 0) | 0, 0, 5);
+  G.nextElite = num(g.nextElite, 60);
+  G.hordeT = num(g.hordeT, 45);
+  G.bossSpawned = !!g.bossSpawned;
+  if (typeof data.runId === 'string') G.runId = data.runId.slice(0, 16);
+  const saved = arr(data.players).filter(s => s && typeof s === 'object');
+  const take = pred => { const i = saved.findIndex(pred); return i >= 0 ? saved.splice(i, 1)[0] : null; };
+  for (const p of G.players) {
+    const s = take(s => s.name === p.name) || take(s => s.cls === p.cls) || take(() => true);
+    if (!s) { p.pendingLevels = Math.min(30, G.level - 1); recalcPlayer(p, true); p.hp = p.maxHp; continue; } // neuer Mitspieler holt Level nach
+    p.x = clamp(num(s.x, p.x), 30, ARENA - 30); p.y = clamp(num(s.y, p.y), 30, ARENA - 30);
+    for (const k of WEAPON_KEYS) p.weapons[k] = clamp(num(s.weapons && s.weapons[k], 0) | 0, 0, 5);
+    for (const k of PASSIVE_KEYS) p.pass[k] = clamp(num(s.pass && s.pass[k], 0) | 0, 0, 5);
+    const startW = CLASSES[p.cls].weapon;
+    if (!p.weapons[startW]) p.weapons[startW] = 1;
+    p.rerolls = clamp(num(s.rerolls, p.rerolls) | 0, 0, 99);
+    p.kills = Math.max(0, num(s.kills, 0) | 0);
+    p.dmgDone = Math.max(0, num(s.dmgDone, 0));
+    p.pendingLevels = clamp(num(s.pendingLevels, 0) | 0, 0, 50);
+    recalcPlayer(p, true);
+    p.hp = s.down ? Math.round(p.maxHp * 0.5) : clamp(num(s.hp, p.maxHp), 1, p.maxHp); // Liegende stehen beim Laden wieder
+  }
+  for (const p of G.players) { p.rx = p.x; p.ry = p.y; p.invuln = 2.5; } // kurze Schonfrist nach dem Laden
+  for (const a of arr(data.trolls).slice(0, MAX_TROLLS + 20)) {
+    const type = TYPE_KEYS[a && a[0]];
+    if (!type) continue;
+    const t = spawnTroll(type, clamp(num(a[1], ARENA / 2), 20, ARENA - 20), clamp(num(a[2], ARENA / 2), 20, ARENA - 20));
+    if (!t) continue;
+    t.maxHp = Math.max(1, num(a[4], t.maxHp));
+    t.hp = clamp(num(a[3], t.maxHp), 1, t.maxHp);
+    t.phase = a[5] === 2 ? 2 : 1;
+    t.stompCd = num(a[6], 4); t.summonCd = num(a[7], 7);
+    t.spawnT = 0;
+    if (TT[type].boss) G.boss = t;
+  }
+  for (const a of arr(data.gems).slice(0, 400)) {
+    if (!Array.isArray(a)) continue;
+    G.gems.push({ x: num(a[0], ARENA / 2), y: num(a[1], ARENA / 2), v: Math.max(1, num(a[2], 1)), vx: 0, vy: 0, tgt: null, sp: 0 });
+  }
+  for (const a of arr(data.golds).slice(0, 200)) {
+    if (!Array.isArray(a)) continue;
+    G.golds.push({ x: num(a[0], ARENA / 2), y: num(a[1], ARENA / 2), vx: 0, vy: 0, tgt: null, sp: 0 });
+  }
+  G.alive = G.players.filter(p => !p.down);
+}
+/** Nach dem Fortsetzen offene Level-ups anbieten */
+function resumeOffers() {
+  if (!G) return;
+  for (const p of G.players) if (p.pendingLevels > 0 && !p.offer) makeOffer(p);
 }
 
 /** Lokale Steuerung des eigenen Spielers (Host und Client bewegen sich selbst flüssig) */
@@ -1584,7 +1716,7 @@ function updateFX(dt) {
 const Net = {
   role: 'solo', peer: null, code: '', myNum: 0, conns: new Map(), hostConn: null, lobby: [],
   nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: 0, started: false, joinTimer: null,
-  relays: [], ready: false, joined: false, via: '', attempt: 0
+  relays: [], ready: false, joined: false, via: '', attempt: 0, resume: null
 };
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 function genCode() { let s = ''; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
@@ -1673,7 +1805,8 @@ function netReset() {
   Object.assign(Net, {
     role: 'solo', peer: null, code: '', myNum: 0, conns: new Map(), hostConn: null, lobby: [],
     nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: performance.now(), started: false, joinTimer: null,
-    relays: [], ready: false, joined: false, via: '', attempt: Net.attempt + 1   // laufende Verbindungsversuche ungültig machen
+    relays: [], ready: false, joined: false, via: '', resume: null,
+    attempt: Net.attempt + 1   // laufende Verbindungsversuche ungültig machen
   });
   // kurz warten, damit 'bye' noch hinausgeht
   setTimeout(() => {
@@ -1788,6 +1921,7 @@ function hostOnData(conn, d) {
     case 'pick': if (p && G && !G.over) applyCard(p, d.i | 0); break;
     case 'reroll': if (p && G && !G.over) hostReroll(p); break;
     case 'bye': hostDropConn(conn, 'hat das Spiel verlassen.'); break;
+    case 'pause': if (G && !G.over) G.paused = d.on ? entry.name : ''; break; // Team-Pause (jeder darf)
   }
 }
 function hostDropConn(conn, why) {
@@ -1813,9 +1947,15 @@ function hostStartGame() {
   if (Net.role !== 'host' || !Net.ready || Net.started) return;
   Net.started = true;
   const defs = Net.lobby.map(e => ({ num: e.num, name: e.name, cls: e.cls, shop: e.shop }));
-  newRun(defs);
-  broadcast({ t: 'start', players: defs.map(d => [d.num, d.name, d.cls]) });
-  startGameMode();
+  const resumed = !!Net.resume;
+  if (resumed) {
+    try { restoreRun(Net.resume, defs); }
+    catch (e) { console.error(e); toast('❌ Gespeicherter Run ist beschädigt – starte neu.'); newRun(defs); }
+  } else newRun(defs);
+  Net.resume = null;
+  broadcast({ t: 'start', players: G.players.map(p => [p.num, p.name, p.cls, r1(p.x), r1(p.y)]) });
+  startGameMode(resumed);
+  resumeOffers();
 }
 /** Gemeinsamer Teil eines Snapshots (für alle Clients gleich) */
 function buildCommon() {
@@ -1829,7 +1969,7 @@ function buildCommon() {
   for (const s of G.stomps) st.push(r1(s.x), r1(s.y), s.r, r1(s.t * 100), r1(s.max * 100));
   const b = G.boss && !G.boss.dead ? [Math.ceil(G.boss.hp), Math.ceil(G.boss.maxHp), G.boss.phase] : 0;
   return { t: 's', tm: Math.round(G.time * 100) / 100, lv: G.level, xp: Math.floor(G.teamXP), xn: G.xpNeed,
-    k: G.kills, g: G.goldRun, c: G.combo, wc: G.warcry, b, p: pl, st, e: G.events };
+    k: G.kills, g: G.goldRun, c: G.combo, wc: G.warcry, b, p: pl, st, e: G.events, pz: G.paused || '' };
 }
 /** Pro Client: nur Objekte in dessen Sichtbereich (spart Bandbreite) */
 function buildSnapshot(common, v) {
@@ -2001,15 +2141,19 @@ function clientOnData(d) {
     case 'offer': if (C && mode === 'game') showLevelUp(d); break;
     case 'end': if (mode === 'game') onRunEnded(d.res); break;
     case 'bye': hostLost(); break;
+    case 'saved':
+      if (mode === 'game') failToMenu('Run gespeichert', 'Der Host hat den Run gespeichert und beendet. Er kann ihn später in der Lobby fortsetzen – tritt dann einfach wieder mit demselben Namen bei.');
+      break;
   }
 }
 
 /* =====================================================================
    8) CLIENT-ANSICHT – Snapshots anwenden und Trolle interpolieren
    ===================================================================== */
-function makeViewPlayer(num, name, cls, idx, total) {
+function makeViewPlayer(num, name, cls, idx, total, sx, sy) {
   const ang = total > 1 ? idx / total * TAU : 0, off = total > 1 ? 60 : 0;
-  const x = ARENA / 2 + Math.cos(ang) * off, y = ARENA / 2 + Math.sin(ang) * off;
+  const x = Number.isFinite(sx) ? sx : ARENA / 2 + Math.cos(ang) * off;
+  const y = Number.isFinite(sy) ? sy : ARENA / 2 + Math.sin(ang) * off;
   return {
     num, name, cls: CLASSES[cls] ? cls : 'klinge', x, y, rx: x, ry: y, kvx: 0, kvy: 0, dashT: 0, dashVx: 0, dashVy: 0,
     hp: 100, maxHp: 100, down: false, rev: 0, flash: 0, invuln: 0,
@@ -2020,9 +2164,10 @@ function makeViewPlayer(num, name, cls, idx, total) {
 function clientStart(list) {
   C = {
     time: 0, level: 1, teamXP: 0, xpNeed: 10, kills: 0, goldRun: 0, combo: 0, warcry: 0, boss: null,
-    trollMap: new Map(), trolls: [], gems: [], golds: [], rocks: [], axes: [], stomps: [], players: [], lastSnap: 0, snapId: 0
+    trollMap: new Map(), trolls: [], gems: [], golds: [], rocks: [], axes: [], stomps: [], players: [], lastSnap: 0, snapId: 0,
+    paused: ''
   };
-  list.forEach((a, i) => C.players.push(makeViewPlayer(a[0], a[1], a[2], i, list.length)));
+  list.forEach((a, i) => C.players.push(makeViewPlayer(a[0], a[1], a[2], i, list.length, a[3], a[4])));
   startGameMode();
 }
 const GEM_VALUES = [1, 5, 20];
@@ -2033,6 +2178,7 @@ function applySnapshot(s) {
   if (Math.abs(C.time - s.tm) > 0.3) C.time = s.tm; else C.time += (s.tm - C.time) * 0.2;
   C.level = s.lv; C.teamXP = s.xp; C.xpNeed = s.xn || 1; C.kills = s.k; C.goldRun = s.g; C.combo = s.c; C.warcry = s.wc;
   C.boss = s.b ? { hp: s.b[0], maxHp: s.b[1], phase: s.b[2] } : null;
+  C.paused = typeof s.pz === 'string' ? s.pz : '';
   // Trolle: id, typ, x, y, hp%, flags
   const a = s.tr || [], sid = ++C.snapId;
   for (let i = 0; i + 5 < a.length; i += 6) {
@@ -2954,7 +3100,7 @@ function drawHUD(V, me, ox, oy, time) {
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   }
   if (FX.levelFlash > 0) { ctx.fillStyle = 'rgba(255,230,150,' + clamp(FX.levelFlash, 0, 1) * 0.22 + ')'; ctx.fillRect(0, 0, W, H); }
-  if (Sfx.muted) text('🔇', W - pad - 10, H - pad - 10, 18, '#fff', 'right', false);
+  if (Sfx.muted) text('🔇', W - pad - 150, H - pad - 18, 18, '#fff', 'right', false);
 }
 
 /* =====================================================================
@@ -3018,6 +3164,54 @@ function refreshMenu() {
     '<span>Trolle besiegt: <b>' + s.kills + '</b></span><span>Beste Zeit: <b>' + fmtTime(s.bestTime) + '</b></span>' +
     '<span>Höchstes Level: <b>' + s.bestLevel + '</b></span>';
   buildClassPick();
+  // gespeicherter Run?
+  const run = loadRunSave();
+  el('continueRow').classList.toggle('hidden', !run);
+  if (run) el('btnContinue').textContent = '▶ Run fortsetzen (Level ' + (run.g.level | 0) + ' · ' + fmtTime(run.g.time) + ')';
+}
+function continueRun() {
+  const run = loadRunSave();
+  if (!run) { refreshMenu(); return; }
+  Sfx.init();
+  ensureName();
+  netReset();
+  Net.role = 'solo'; Net.myNum = 0;
+  try { restoreRun(run, [{ num: 0, name: save.name, cls: save.cls, shop: Object.assign({}, save.shop) }]); }
+  catch (e) { console.error(e); showMessage('Fehler', 'Der gespeicherte Run ist beschädigt und kann nicht geladen werden.'); G = null; return; }
+  startGameMode(true);
+  resumeOffers();
+}
+
+/* --- Spielstand als Datei --- */
+function downloadSaveFile() {
+  const data = { app: 'sackmeister', v: SAVE_VERSION, meta: save, run: loadRunSave() };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'sackmeister-save-' + new Date().toISOString().slice(0, 10) + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('⬇ Spielstand-Datei gespeichert');
+}
+function loadSaveFile(file) {
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const d = JSON.parse(String(r.result));
+      const meta = d && d.meta ? d.meta : d;
+      if (!meta || typeof meta !== 'object' || !('gold' in meta)) throw new Error('kein Spielstand');
+      save = sanitizeSave(meta);
+      saveGame();
+      if (d.run && d.run.g && Array.isArray(d.run.players)) {
+        try { localStorage.setItem(RUN_KEY, JSON.stringify(d.run)); } catch (e) { /* egal */ }
+      }
+      toast('✅ Spielstand-Datei geladen');
+      el('saveText').value = exportSave();
+      refreshMenu();
+    } catch (e) { toast('❌ Ungültige Spielstand-Datei.'); }
+  };
+  r.readAsText(file);
 }
 function ensureName() {
   let n = cleanName(el('nameInput').value);
@@ -3069,6 +3263,15 @@ function renderLobby() {
   const isHost = Net.role === 'host';
   el('btnStart').classList.toggle('hidden', !isHost);
   el('btnStart').disabled = !isHost || !Net.ready;
+  // Host kann einen gespeicherten Run fortsetzen
+  const run = isHost ? loadRunSave() : null;
+  el('resumeRow').classList.toggle('hidden', !run);
+  if (run) {
+    el('btnResumeRun').textContent = Net.resume
+      ? '✅ Run wird fortgesetzt (Level ' + (run.g.level | 0) + ' · ' + fmtTime(run.g.time) + ') – Klick: neu starten'
+      : '📂 Gespeicherten Run fortsetzen (Level ' + (run.g.level | 0) + ' · ' + fmtTime(run.g.time) + ')';
+  }
+  el('btnStart').textContent = Net.resume ? 'Run fortsetzen' : 'Spiel starten';
   el('btnCopyCode').disabled = Net.role === 'host' && !Net.ready;
 }
 
@@ -3121,39 +3324,74 @@ function rerollCards() {
   else hostReroll(playerByNum(Net.myNum));
 }
 
-/* --- Pause --- */
+/* --- Pause ---
+   Solo: Spiel hält an. Multiplayer: Team-Pause über den Host – jeder darf pausieren und fortsetzen. */
+function teamPausedBy() {
+  if (Net.role === 'client') return C ? C.paused : '';
+  return G ? G.paused : '';
+}
+function requestTeamPause(on) {
+  if (Net.role === 'host') { if (G && !G.over) G.paused = on ? (save.name || 'Host') : ''; }
+  else if (Net.role === 'client') netSendHost({ t: 'pause', on: on ? 1 : 0 });
+}
+function openPause() {
+  pauseOpen = true;
+  const pb = teamPausedBy();
+  el('pauseHint').textContent = Net.role === 'solo' ? 'Das Spiel ist pausiert.' : '⏸ Pausiert von ' + (pb || '…') + ' – das ganze Team wartet.';
+  el('btnQuit').textContent = Net.role === 'solo' ? 'Aufgeben' : Net.role === 'host' ? 'Run für alle beenden' : 'Spiel verlassen';
+  el('pauseSaveRow').classList.toggle('hidden', Net.role === 'client');
+  show('pause');
+}
+function closePause() { pauseOpen = false; hide('pause'); }
 function togglePause() {
   if (mode !== 'game') return;
-  pauseOpen = !pauseOpen;
-  if (pauseOpen) {
-    el('pauseHint').textContent = Net.role === 'solo' ? 'Das Spiel ist pausiert.' : 'Achtung: Im Multiplayer läuft das Spiel weiter!';
-    el('btnQuit').textContent = Net.role === 'solo' ? 'Aufgeben' : Net.role === 'host' ? 'Run für alle beenden' : 'Spiel verlassen';
-    show('pause');
-  } else hide('pause');
+  if (Net.role === 'solo') { if (pauseOpen) closePause(); else openPause(); return; }
+  requestTeamPause(!teamPausedBy());
+}
+/** Multiplayer: Pause-Fenster folgt dem Team-Pausenzustand */
+function syncTeamPause() {
+  if (Net.role === 'solo' || mode !== 'game') return;
+  const pb = teamPausedBy();
+  if (pb && !pauseOpen) openPause();
+  else if (!pb && pauseOpen) closePause();
+  else if (pb && pauseOpen) el('pauseHint').textContent = '⏸ Pausiert von ' + pb + ' – das ganze Team wartet.';
+}
+function resumeGame() {
+  if (Net.role === 'solo') closePause(); else requestTeamPause(false);
 }
 function quitGame() {
-  pauseOpen = false; hide('pause');
+  closePause();
   if (Net.role === 'client') { backToMenu(); return; }
   if (G && !G.over) endRun(false, Net.role === 'host' ? 'Der Host hat den Run beendet.' : 'Aufgegeben.');
 }
+function saveAndQuit() {
+  if (!saveRun(true)) return;
+  if (Net.role === 'host') broadcast({ t: 'saved' });
+  backToMenu();
+  toast('💾 Run gespeichert – im Menü fortsetzen' + (Net.role === 'solo' ? '' : ' oder in der Lobby'));
+}
 
 /* --- Spielstart / Ende / Menü --- */
-function startGameMode() {
+function startGameMode(resumed) {
   mode = 'game';
   showScreen(null);
   hide('levelup'); hide('pause'); hide('msgbox');
+  show('btnPauseHud');
   lvData = null; pauseOpen = false;
-  Run.goldSaved = 0;
+  Run.goldSaved = null;   // Basis wird beim ersten Abgleich gesetzt (fortgesetzte Runs zählen Gold nicht doppelt)
+  Run.autoT = 30;
   resetFX();
   keys.clear(); input.abil = false;
   const me = localPlayer();
   if (me) { cam.x = me.x; cam.y = me.y; }
-  banner('Überlebe die Trollhorden!', 'Minute 10: der Bergkönig', '#f4c35a');
+  if (resumed) banner('Run fortgesetzt!', 'Kurze Schonfrist – los geht’s', '#9fffb0');
+  else banner('Überlebe die Trollhorden!', 'Minute 10: der Bergkönig', '#f4c35a');
   Sfx.play('start');
 }
 /** Goldsäcke sofort speichern (schützt vor Absturz und Verbindungsabbruch) */
 function syncGold(total) {
   total = total | 0;
+  if (Run.goldSaved === null) { Run.goldSaved = total; return; }
   if (total > Run.goldSaved) {
     save.gold += total - Run.goldSaved;
     Run.goldSaved = total;
@@ -3164,7 +3402,8 @@ function onRunEnded(res) {
   if (mode !== 'game' || !res) return;
   mode = 'end';
   lvData = null; pauseOpen = false;
-  hide('levelup'); hide('pause');
+  hide('levelup'); hide('pause'); hide('btnPauseHud');
+  if (Run.goldSaved === null) Run.goldSaved = 0;
   syncGold(res.gold);
   const s = save.stats;
   s.runs++;
@@ -3201,7 +3440,7 @@ function backToMenu() {
   G = null; C = null;
   mode = 'menu';
   lvData = null; pauseOpen = false;
-  hide('levelup'); hide('pause');
+  hide('levelup'); hide('pause'); hide('btnPauseHud');
   resetFX();
   showScreen('menu');
   refreshMenu();
@@ -3218,6 +3457,19 @@ function startSolo() {
 function bindUI() {
   el('nameInput').addEventListener('input', () => { save.name = el('nameInput').value.replace(/[<>]/g, '').slice(0, 14); saveGame(); });
   el('btnSolo').onclick = startSolo;
+  el('btnContinue').onclick = continueRun;
+  el('btnResumeRun').onclick = () => {
+    if (Net.role !== 'host') return;
+    Net.resume = Net.resume ? null : loadRunSave();
+    Sfx.play('click');
+    renderLobby();
+  };
+  el('btnFileSave').onclick = downloadSaveFile;
+  el('btnFileLoad').onclick = () => el('fileInput').click();
+  el('fileInput').addEventListener('change', e => { loadSaveFile(e.target.files && e.target.files[0]); e.target.value = ''; });
+  el('btnPauseHud').onclick = () => { el('btnPauseHud').blur(); togglePause(); };
+  el('btnSaveRun').onclick = () => saveRun(true);
+  el('btnSaveQuit').onclick = saveAndQuit;
   el('btnHost').onclick = () => { Sfx.init(); ensureName(); hostCreateRoom(); };
   el('btnJoin').onclick = () => { Sfx.init(); ensureName(); clientJoin(el('codeInput').value); };
   el('codeInput').addEventListener('keydown', e => { if (e.key === 'Enter') el('btnJoin').click(); });
@@ -3235,7 +3487,7 @@ function bindUI() {
   el('btnStart').onclick = () => hostStartGame();
   el('btnLeaveLobby').onclick = () => backToMenu();
   el('btnReroll').onclick = () => rerollCards();
-  el('btnResume').onclick = () => togglePause();
+  el('btnResume').onclick = () => resumeGame();
   el('btnQuit').onclick = () => quitGame();
   el('btnEndMenu').onclick = () => backToMenu();
   el('btnMsgOk').onclick = () => hide('msgbox');
@@ -3251,7 +3503,7 @@ function bindUI() {
         if (n !== undefined) { pickCard(n); return; }
         if (e.code === 'KeyR') { rerollCards(); return; }
       }
-      if (e.code === 'Escape') { togglePause(); return; }
+      if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
       if (e.code === 'Space' && !e.repeat) input.abil = true;
     }
     keys.add(e.code);
@@ -3278,10 +3530,22 @@ function tick(dt) {
   menuT += dt;
   netTick(dt);
   if (mode === 'game') {
+    syncTeamPause();
     if (soloPaused()) return;
+    // Team-Pause im Multiplayer: nichts bewegt sich, Snapshots laufen weiter
+    if (teamPausedBy()) {
+      if (Net.role === 'client') { if (C) clientUpdate(dt); }
+      else if (G) smoothPlayers(G.players, dt);
+      return;
+    }
     if (FX.hitstop > 0) { FX.hitstop -= dt; return; } // kurzer Hitstop bei großen Kills
     updateFX(dt);
     localControl(dt);
+    if (Net.role !== 'client' && G && !G.over) {
+      // Autosave alle 30 s (schützt vor Absturz)
+      Run.autoT -= dt;
+      if (Run.autoT <= 0) { Run.autoT = 30; saveRun(false); }
+    }
     if (Net.role === 'client') {
       if (C) { clientUpdate(dt); syncGold(C.goldRun); }
     } else if (G) {

@@ -13,7 +13,7 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 | Leertaste | Klassen-Fähigkeit |
 | 1 / 2 / 3 oder Klick | Level-up-Karte wählen |
 | R | Karten neu würfeln |
-| Esc | Pause |
+| Esc / P oder ⏸-Knopf | Pause (im Multiplayer für das ganze Team) |
 | M | Ton an/aus |
 
 ## Multiplayer
@@ -21,6 +21,13 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 1. Einer klickt **Raum erstellen** und teilt den 5-Buchstaben-Code.
 2. Die anderen geben den Code ein und klicken **Beitreten**.
 3. Nur der Host kann starten.
+
+## Speichern
+
+- Im Pausemenü: **💾 Speichern** oder **Speichern & Menü** (Solo und Host). Zusätzlich Autosave alle 30 s.
+- Solo: im Startmenü **▶ Run fortsetzen**.
+- Multiplayer: Host erstellt einen Raum und klickt in der Lobby **📂 Gespeicherten Run fortsetzen**. Mitspieler treten mit demselben Namen wieder bei und bekommen ihren alten Charakter.
+- Unter **💾 Spielstand** lässt sich alles als `.json`-Datei sichern und wieder laden.
 
 ## Technik
 

@@ -299,7 +299,7 @@
 const TAU = Math.PI * 2;
 const ARENA = 3600;            // Arena ist ein Quadrat von 0..ARENA (Weltpixel)
 const STEP = 1 / 60;           // feste Simulationsschrittweite (60 Hz)
-const MAX_TROLLS = 300;        // Obergrenze gleichzeitiger Trolle
+const MAX_TROLLS = 1500;       // Obergrenze gleichzeitiger Trolle (brutaler Schwarm)
 const BOSS_TIME = 600;         // Minute 10: Bergkönig
 const MAX_TIME = 900;          // 15 Minuten Rundenlimit
 const TETHER_RANGE = 220;      // Fesselstrahl-Reichweite
@@ -366,7 +366,12 @@ const WEAPONS = {
   chain: { name: 'Kettenblitz',   icon: '⚡', desc: 'Ein Blitz springt von Troll zu Troll.',              up: '+1 Sprung, mehr Schaden, schneller.' },
   shock: { name: 'Schockwelle',   icon: '💥', desc: 'Welle um dich herum mit starkem Rückstoß.',          up: 'Größerer Radius, mehr Schaden, schneller.' },
   thorn: { name: 'Dornenfeld',    icon: '🌵', desc: 'Dornen-Aura: Schaden und Verlangsamung.',             up: 'Größere Aura, mehr Schaden.' },
-  axe:   { name: 'Wurfaxt',       icon: '🪓', desc: 'Wirft durchbohrende Äxte auf den nächsten Troll.',    up: 'Mehr Schaden, mehr Äxte, schneller.' }
+  axe:   { name: 'Wurfaxt',       icon: '🪓', desc: 'Wirft durchbohrende Äxte auf den nächsten Troll.',    up: 'Mehr Schaden, mehr Äxte, schneller.' },
+  fire:  { name: 'Flammenspur',   icon: '🔥', desc: 'Du hinterlässt brennenden Boden, der Trolle röstet.', up: 'Breitere, längere, heißere Flammen.' },
+  boom:  { name: 'Bumerang',      icon: '🪃', desc: 'Fliegt hinaus und zurück – trifft doppelt.',          up: 'Mehr Schaden, mehr Bumerangs.' },
+  meteor:{ name: 'Meteor',        icon: '☄️', desc: 'Meteore schlagen in die Horde ein.',                  up: 'Mehr Meteore, größere Einschläge.' },
+  wolf:  { name: 'Geisterwölfe',  icon: '🐺', desc: 'Ein Geisterwolf jagt und zerfleischt Trolle.',        up: 'Mehr Wölfe, stärkere Bisse.' },
+  frost: { name: 'Frostnova',     icon: '❄️', desc: 'Friert Trolle ein. Gefrorene nehmen +50 % Schaden.',  up: 'Größer, länger, häufiger.' }
 };
 const WEAPON_KEYS = Object.keys(WEAPONS);
 
@@ -377,13 +382,22 @@ const PASSIVES = {
   hp:  { name: 'Max-HP',        icon: '❤️', desc: '+20 maximale HP (und sofort +20 HP).' },
   mag: { name: 'Magnet-Radius', icon: '🧲', desc: '+30 % Sammelradius für Kristalle und Goldsäcke.' },
   arm: { name: 'Rüstung',       icon: '🪖', desc: '-2 Schaden pro erlittenem Treffer.' },
-  xp:  { name: 'XP-Bonus',      icon: '📘', desc: '+10 % XP aus deinen gesammelten Kristallen.' }
+  xp:  { name: 'XP-Bonus',      icon: '📘', desc: '+10 % XP aus deinen gesammelten Kristallen.' },
+  leech: { name: 'Lebensraub',  icon: '🩸', desc: 'Jeder deiner Kills heilt dich um 0,4 HP pro Stufe.' },
+  luck:  { name: 'Glück',       icon: '🍀', desc: '+5 % Krit-Chance und +20 % Krit-Schaden.' },
+  multi: { name: 'Vielfalt',    icon: '✳️', desc: 'Mehr Klingen, Äxte, Sprünge, Meteore und Wölfe.' },
+  area:  { name: 'Fläche',      icon: '⭕', desc: '+12 % Größe für Auren, Wellen und Explosionen.' },
+  rage:  { name: 'Wut',         icon: '😡', desc: 'Bis +15 % Schaden pro Stufe, je weniger HP du hast.' },
+  blast: { name: 'Platzende Trolle', icon: '💣', desc: '+7 % Chance: deine Kills explodieren – Kettenreaktion!' },
+  greed: { name: 'Gier',        icon: '🤑', desc: '+40 % Goldsack-Chance bei deinen Kills.' }
 };
 const PASSIVE_KEYS = Object.keys(PASSIVES);
 
 /** Gemeinsame Waffenparameter (Host-Simulation und Darstellung nutzen dieselben Werte) */
-const orbitParams = l => ({ n: 1 + l, rad: 70 + l * 9, speed: 2.6 + l * 0.25, dmg: 12 + l * 6 });
-const thornRadius = l => 85 + l * 18;
+const areaMul = a => 1 + 0.12 * (a || 0);
+const orbitParams = (l, multi, area) => ({ n: 1 + l + Math.floor((multi || 0) / 2), rad: (70 + l * 9) * areaMul(area), speed: 2.6 + l * 0.25, dmg: 12 + l * 6 });
+const thornRadius = (l, area) => (85 + l * 18) * areaMul(area);
+const wolfCount = (l, multi) => (l >= 4 ? 3 : l >= 2 ? 2 : 1) + Math.floor((multi || 0) / 3);
 
 /** Trolltypen. Reihenfolge = Typ-Index im Netzwerk */
 const TT = {
@@ -391,8 +405,13 @@ const TT = {
   keule:   { name: 'Keulentroll',   hp: 70,    spd: 52,  r: 26, dmg: 15, xp: 5,  gold: 0.05,  mass: 3,   push: 520, skin: '#6f8f4a', skin2: '#4a6532' },
   spuck:   { name: 'Spucktroll',    hp: 24,    spd: 80,  r: 17, dmg: 5,  xp: 3,  gold: 0.03,  mass: 1,   ranged: true, skin: '#b0a848', skin2: '#7a7230' },
   moos:    { name: 'Moostroll',     hp: 40,    spd: 66,  r: 21, dmg: 9,  xp: 3,  gold: 0.03,  mass: 1.5, split: true, skin: '#4d7a3a', skin2: '#2f5124' },
-  fels:    { name: 'Felsentroll',   hp: 700,   spd: 64,  r: 40, dmg: 22, xp: 30, gold: 0,     mass: 8,   push: 600, elite: true, skin: '#8d9195', skin2: '#5c6064' },
-  boss:    { name: 'Bergkönig',     hp: 14000, spd: 58,  r: 72, dmg: 30, xp: 0,  gold: 0,     mass: 60,  push: 720, boss: true, skin: '#7b7488', skin2: '#4a4556' }
+  fels:    { name: 'Felsentroll',   hp: 1200,  spd: 68,  r: 40, dmg: 24, xp: 40, gold: 0,     mass: 8,   push: 600, elite: true, skin: '#8d9195', skin2: '#5c6064' },
+  boss:    { name: 'Bergkönig',     hp: 120000,spd: 70,  r: 80, dmg: 45, xp: 0,  gold: 0,     mass: 80,  push: 760, boss: true, skin: '#7b7488', skin2: '#4a4556' },
+  bomb:    { name: 'Sprengtroll',   hp: 16,    spd: 108, r: 15, dmg: 0,  xp: 2,  gold: 0.02,  mass: 0.8, bomb: true, skin: '#a0523a', skin2: '#6e3424' },
+  panzer:  { name: 'Panzertroll',   hp: 180,   spd: 42,  r: 30, dmg: 20, xp: 8,  gold: 0.07,  mass: 6,   push: 420, armor: 0.5, skin: '#6c7a5c', skin2: '#454f3a' },
+  spring:  { name: 'Hüpftroll',     hp: 22,    spd: 92,  r: 16, dmg: 10, xp: 3,  gold: 0.03,  mass: 0.9, leap: true, skin: '#5fa58a', skin2: '#3a6e5a' },
+  shaman:  { name: 'Schamanentroll',hp: 70,    spd: 62,  r: 18, dmg: 6,  xp: 8,  gold: 0.08,  mass: 1.2, shaman: true, ranged: true, skin: '#8a7a4a', skin2: '#5a4e2e' },
+  ghost:   { name: 'Geisttroll',    hp: 14,    spd: 168, r: 14, dmg: 8,  xp: 2,  gold: 0.02,  mass: 0.4, ghost: true, skin: '#a8d8e8', skin2: '#6a9ab0' }
 };
 const TYPE_KEYS = Object.keys(TT);
 
@@ -475,7 +494,7 @@ function importSave(text) {
 /* =====================================================================
    3) SOUND – kleiner WebAudio-Synthesizer
    ===================================================================== */
-const SFX_GAP = { hit: 0.045, kill: 0.035, gem: 0.035, zap: 0.06, wave: 0.08, axe: 0.12, hurt: 0.12, gold: 0.06, warn: 0.3 };
+const SFX_GAP = { hit: 0.045, kill: 0.035, gem: 0.035, zap: 0.06, wave: 0.08, axe: 0.12, hurt: 0.12, gold: 0.06, warn: 0.3, boom: 0.07, bite: 0.08, freeze: 0.2 };
 const Sfx = {
   ctx: null, out: null, noiseBuf: null, last: {}, muted: false,
   /** AudioContext erst nach einer Nutzeraktion erzeugen (Browser-Vorgabe) */
@@ -545,6 +564,12 @@ const Sfx = {
         case 'revive': [392, 523, 659, 784].forEach((f, i) => this.tone(f, 0.35, 'triangle', 0.1, 0, i * 0.06)); break;
         case 'down':   this.tone(330, 0.5, 'triangle', 0.15, 90); break;
         case 'click':  this.tone(620, 0.04, 'square', 0.04); break;
+        case 'boom':   this.tone(80 * p, 0.4, 'sine', 0.35, 30); this.noise(0.35, 0.3, 700); break;
+        case 'freeze': this.noise(0.3, 0.12, 6000, 'highpass'); [1800, 2400, 3000].forEach((f, i) => this.tone(f, 0.15, 'sine', 0.05, 0, i * 0.04)); break;
+        case 'streak': [392, 523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.18, 'square', 0.07, 0, i * 0.05)); break;
+        case 'charge': this.tone(70, 0.9, 'sawtooth', 0.15, 160); this.noise(0.9, 0.12, 400); break;
+        case 'bite':   this.noise(0.06, 0.08, 1800, 'bandpass', 0, 4); break;
+        case 'eat':    this.tone(300, 0.12, 'triangle', 0.1, 500); this.tone(500, 0.15, 'triangle', 0.08, 700, 0.08); break;
         case 'start':  [262, 330, 392, 523].forEach((f, i) => this.tone(f, 0.25, 'square', 0.06, 0, i * 0.09)); break;
         case 'win':    [523, 659, 784, 1047, 1319].forEach((f, i) => this.tone(f, 0.45, 'triangle', 0.13, 0, i * 0.12)); break;
         case 'lose':   [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.45, 'triangle', 0.12, 0, i * 0.16)); break;
@@ -580,7 +605,7 @@ const Run = { goldSaved: 0 };
 
 /** Benötigte Team-XP für das nächste Level (skaliert mit der Spielerzahl) */
 function xpForLevel(l, n) {
-  return Math.floor((6 + l * 4.5 + Math.pow(l, 1.55)) * (1 + 0.4 * (n - 1)));
+  return Math.floor((10 + l * 8 + Math.pow(l, 1.75)) * (1 + 0.5 * (n - 1)));
 }
 
 /* --- Räumliches Gitter für schnelle Nachbarsuche der Trolle --- */
@@ -638,9 +663,10 @@ function makePlayer(def, idx, total) {
     x: ARENA / 2 + Math.cos(ang) * off, y: ARENA / 2 + Math.sin(ang) * off,
     rx: 0, ry: 0, kvx: 0, kvy: 0, dashT: 0, dashVx: 0, dashVy: 0,
     hp: 100, maxHp: 100, down: false, rev: 0, iframes: 0, invuln: 0, flash: 0, gone: false,
-    weapons: { orbit: 0, chain: 0, shock: 0, thorn: 0, axe: 0 },
-    pass: { dmg: 0, spd: 0, cd: 0, hp: 0, mag: 0, arm: 0, xp: 0 },
-    wt: { chain: 0.6, shock: 1.0, thorn: 0.2, axe: 0.8, heal: 0.5 },
+    weapons: Object.fromEntries(WEAPON_KEYS.map(k => [k, 0])),
+    pass: Object.fromEntries(PASSIVE_KEYS.map(k => [k, 0])),
+    wt: { chain: 0.6, shock: 1.0, thorn: 0.2, axe: 0.8, heal: 0.5, boom: 1.0, meteor: 1.5, frost: 2.0 },
+    pets: [], lfx: 0, lfy: 0,
     abilCd: 0, abilCdLocal: 0, abilCdMax: 5, dashHit: 0, dashSet: null,
     facing: 1, anim: 0, moving: false,
     pendingLevels: 0, offer: null, rerolls: def.shop.reroll || 0,
@@ -660,10 +686,15 @@ function recalcPlayer(p, initial) {
   p.spd = 230 * (1 + 0.08 * P.spd) * (1 + 0.05 * s.agi) * (c === 'klinge' ? 1.15 : 1);
   p.cdMul = (1 - 0.08 * P.cd) * (c === 'funke' ? 0.85 : 1);
   p.maxHp = Math.round(100 + 20 * P.hp + 15 * s.vit + (c === 'bollwerk' ? 60 : 0));
-  p.magnet = 95 * (1 + 0.30 * P.mag) * (1 + 0.12 * s.mag);
+  p.magnet = 130 * (1 + 0.30 * P.mag) * (1 + 0.12 * s.mag);
   p.armor = 2 * P.arm + (c === 'bollwerk' ? 3 : 0);
   p.xpMul = (1 + 0.10 * P.xp) * (1 + 0.08 * s.wis);
   p.abilCdMax = CLASSES[c].cd * p.cdMul;
+  p.crit = 0.08 + 0.05 * P.luck;
+  p.critMul = 2 + 0.2 * P.luck;
+  p.area = areaMul(P.area);
+  p.multi = P.multi;
+  p.goldMul = 1 + 0.4 * P.greed;
   if (!initial && p.maxHp > oldMax && !p.down) p.hp += p.maxHp - oldMax;
   p.hp = Math.min(p.hp, p.maxHp);
 }
@@ -672,8 +703,9 @@ function recalcPlayer(p, initial) {
 function newRun(defs) {
   G = {
     time: 0, players: [], alive: [], trolls: [], gems: [], golds: [], rocks: [], axes: [], stomps: [],
+    fires: [], meteors: [], rings: [], lines: [], meats: [], explQ: [], fireT: 0, stampedeT: 150, streak: 0,
     teamXP: 0, level: 1, xpNeed: 10, kills: 0, goldRun: 0, combo: 0, comboT: 0, bestCombo: 0, warcry: 0,
-    nextId: 1, spawnAcc: 0, nextElite: 60, hordeT: 45, boss: null, bossSpawned: false,
+    nextId: 1, spawnAcc: 0, nextElite: 60, hordeT: 40, boss: null, bossSpawned: false,
     over: false, winT: 0, slowT: 0, beamT: 0, events: [], evCount: {},
     paused: '',                                       // Name des Spielers, der pausiert hat ('' = läuft)
     runId: Math.random().toString(36).slice(2, 10)    // ordnet gespeicherte Runs diesem Run zu
@@ -684,7 +716,7 @@ function newRun(defs) {
 }
 
 /* --- Effekt-Ereignisse: lokal abspielen und im MP an Clients weiterreichen --- */
-const EV_LIMIT = { d: 45, g: 10, k: 70, H: 10 };
+const EV_LIMIT = { d: 45, g: 10, k: 90, H: 10, x: 30 };
 function ev(...e) {
   if (Net.role === 'host' && G) {
     const lim = EV_LIMIT[e[0]];
@@ -707,13 +739,19 @@ function simulate(dt) {
   spawnDirector(dt);
   updateTrolls(dt);
   for (const p of G.alive) if (!p.down) updateWeapons(p, dt);
+  for (const p of G.players) updatePets(p, dt);
   updateTether(dt);
   updateAxes(dt);
   updateRocks(dt);
   updateStomps(dt);
+  updateFires(dt);
+  updateMeteors(dt);
+  updateRings(dt);
+  for (let i = G.lines.length - 1; i >= 0; i--) { G.lines[i].t -= dt; if (G.lines[i].t <= 0) G.lines.splice(i, 1); }
+  processExplosions();
   updatePickups(dt);
   updateRevive(dt);
-  if (G.comboT > 0) { G.comboT -= dt; if (G.comboT <= 0) G.combo = 0; }
+  if (G.comboT > 0) { G.comboT -= dt; if (G.comboT <= 0) { G.combo = 0; G.streak = 0; } }
   G.trolls = G.trolls.filter(t => !t.dead);
   checkEnd(dt);
 }
@@ -779,21 +817,28 @@ function spawnTroll(type, x, y) {
   const m = G.time / 60, n = nPlayers();
   let hp = def.hp;
   if (def.boss) hp *= 1 + 0.6 * (n - 1);
-  else hp *= (1 + m * 0.25 + m * m * 0.02) * (1 + 0.35 * (n - 1));
+  else hp *= (1 + m * 0.35 + m * m * 0.035) * (1 + 0.4 * (n - 1));
   const t = {
     id: G.nextId++, type, ti: TYPE_KEYS.indexOf(type), def, x, y, hp, maxHp: hp,
-    kx: 0, ky: 0, flash: 0, slowT: 0, stunT: 0, atkCd: rand(1.2, 2.5), face: 1, anim: Math.random() * 10,
+    kx: 0, ky: 0, flash: 0, slowT: 0, stunT: 0, frozenT: 0, atkCd: rand(1.2, 2.5), face: 1, anim: Math.random() * 10,
     orbitCd: 0, beamCd: 0, target: null, retarget: 0, spawnT: 0.35, dead: false,
-    lockT: 0, stompCd: 4, summonCd: 7, phase: 1, strafe: Math.random() < 0.5 ? -1 : 1
+    lockT: 0, stompCd: 4, summonCd: 8, chargeCd: 6, hailCd: 7, ringCd: 5, phase: 1, strafe: Math.random() < 0.5 ? -1 : 1,
+    fuse: 0, leapT: 0, prepT: 0, lvx: 0, lvy: 0, abilCd: rand(1.5, 3.5), healCd: rand(2, 4),
+    chargeT: 0, cvx: 0, cvy: 0, wob: Math.random() * TAU, selfDestruct: false
   };
   G.trolls.push(t);
   return t;
 }
 function chooseType(m) {
-  const w = [['wichtel', 10]];
-  if (m >= 1) w.push(['keule', 1 + m * 0.5]);
-  if (m >= 2) w.push(['spuck', 1 + m * 0.4]);
-  if (m >= 3) w.push(['moos', 1 + m * 0.4]);
+  const w = [['wichtel', 12]];
+  if (m >= 1) w.push(['keule', 1 + m * 0.6]);
+  if (m >= 1.5) w.push(['spuck', 1 + m * 0.5]);
+  if (m >= 2) w.push(['bomb', 1 + m * 0.5]);
+  if (m >= 2.5) w.push(['moos', 1 + m * 0.4]);
+  if (m >= 3) w.push(['spring', 1 + m * 0.5]);
+  if (m >= 4) w.push(['ghost', 1.5 + m * 0.5]);
+  if (m >= 5) w.push(['panzer', 0.5 + m * 0.3]);
+  if (m >= 6) w.push(['shaman', 0.3 + m * 0.12]);
   let tot = 0; for (const e of w) tot += e[1];
   let r = Math.random() * tot;
   for (const e of w) { r -= e[1]; if (r <= 0) return e[0]; }
@@ -804,33 +849,50 @@ function spawnDirector(dt) {
   if (G.winT > 0) return;
   const m = G.time / 60, n = nPlayers(), ps = 1 + 0.45 * (n - 1);
   const bossAlive = G.boss && !G.boss.dead;
-  let target = Math.min(MAX_TROLLS, (18 + m * 16 + m * m) * ps);
-  let rate = (1.6 + m * 1.3) * ps;
-  if (bossAlive) { target *= 0.45; rate *= 0.5; }
+  let target = Math.min(MAX_TROLLS, (40 + m * 80 + m * m * 6) * ps);
+  let rate = (5 + m * 8.5) * ps;
+  if (bossAlive) { target *= 0.55; rate *= 0.6; }
   G.spawnAcc += dt * rate;
   while (G.spawnAcc >= 1) {
     G.spawnAcc -= 1;
     if (G.trolls.length < target) spawnTroll(chooseType(m));
   }
-  // Horde: Ring aus Wichteln um einen Spieler
+  // Horde: dichter Ring aus Trollen um einen Spieler (alle 25 s)
   G.hordeT -= dt;
   if (G.hordeT <= 0) {
-    G.hordeT = 45;
-    const count = Math.min(MAX_TROLLS - G.trolls.length, Math.round((10 + m * 3) * ps));
-    if (!bossAlive && count > 4) {
+    G.hordeT = 25;
+    const count = Math.min(MAX_TROLLS - G.trolls.length, Math.round((60 + m * 18) * ps));
+    if (count > 6) {
       const p = pick(G.alive.length ? G.alive : G.players);
       for (let i = 0; i < count; i++) {
-        const a = i / count * TAU;
-        spawnTroll('wichtel', clamp(p.x + Math.cos(a) * 700, 40, ARENA - 40), clamp(p.y + Math.sin(a) * 700, 40, ARENA - 40));
+        const a = i / count * TAU, rr = 650 + (i % 3) * 45;
+        const ty = m >= 4 && i % 5 === 0 ? 'ghost' : m >= 2 && i % 7 === 0 ? 'bomb' : 'wichtel';
+        spawnTroll(ty, clamp(p.x + Math.cos(a) * rr, 40, ARENA - 40), clamp(p.y + Math.sin(a) * rr, 40, ARENA - 40));
       }
       ev('b', 3);
     }
   }
-  // Jede Minute ein Felsentroll (Elite)
+  // Stampede: eine Trollwelle walzt in einer Linie durch (ab Minute 2,5)
+  G.stampedeT -= dt;
+  if (G.stampedeT <= 0) {
+    G.stampedeT = Math.max(35, 70 - m * 3);
+    const p = pick(G.alive.length ? G.alive : G.players);
+    const a = Math.random() * TAU, ux = Math.cos(a), uy = Math.sin(a);
+    const count = Math.min(MAX_TROLLS - G.trolls.length, Math.round((50 + m * 14) * ps));
+    for (let i = 0; i < count; i++) {
+      const off = (i / Math.max(1, count - 1) - 0.5) * 1500, back = (i % 3) * 55;
+      const x = clamp(p.x - ux * (950 + back) - uy * off, 40, ARENA - 40), y = clamp(p.y - uy * (950 + back) + ux * off, 40, ARENA - 40);
+      const ty = i % 6 === 0 && m >= 3 ? 'keule' : i % 9 === 0 && m >= 2 ? 'bomb' : 'wichtel';
+      const t = spawnTroll(ty, x, y);
+      if (t) { t.chargeT = 4.5; t.cvx = ux; t.cvy = uy; }
+    }
+    if (count > 0) { ev('b', 6); ev('s', 6, 0); }
+  }
+  // Jede Minute ein Felsentroll (Elite), ab Minute 6 zwei
   if (G.time >= G.nextElite) {
     G.nextElite += 60;
     spawnTroll('fels');
-    ev('b', 0);
+    if (m >= 6) { spawnTroll('fels'); ev('b', 8); } else ev('b', 0);
   }
   // Minute 10: Bergkönig
   if (!G.bossSpawned && G.time >= BOSS_TIME) {
@@ -844,7 +906,7 @@ function spawnDirector(dt) {
 
 /* --- Troll-KI und Bewegung --- */
 function updateTrolls(dt) {
-  const alive = G.alive, m = G.time / 60, spdScale = 1 + m * 0.02;
+  const alive = G.alive, m = G.time / 60, spdScale = 1 + m * 0.035;
   const kDecay = Math.pow(0.03, dt);
   for (const t of G.trolls) {
     if (t.dead) continue;
@@ -852,9 +914,21 @@ function updateTrolls(dt) {
     if (t.flash > 0) t.flash -= dt;
     if (t.slowT > 0) t.slowT -= dt;
     if (t.stunT > 0) t.stunT -= dt;
+    if (t.frozenT > 0) t.frozenT -= dt;
     if (t.spawnT > 0) t.spawnT -= dt;
     if (t.orbitCd > 0) t.orbitCd -= dt;
     if (t.beamCd > 0) t.beamCd -= dt;
+    // Sprengtroll: Lunte brennt → Explosion (trifft Spieler UND Trolle)
+    if (t.fuse > 0) {
+      t.fuse -= dt;
+      t.flash = Math.floor(t.fuse * 14) % 2 ? 0.05 : 0;
+      if (t.fuse <= 0) {
+        t.dead = true;
+        ev('k', r1(t.x), r1(t.y), t.ti, 0);
+        queueExplosion(t.x, t.y, 115, 70, null, Math.round(20 * (1 + m * 0.1)));
+        continue;
+      }
+    }
     // Ziel: nächster stehender Spieler (regelmäßig neu wählen)
     t.retarget -= dt;
     if (t.retarget <= 0 || !t.target || t.target.down || t.target.gone) {
@@ -863,12 +937,48 @@ function updateTrolls(dt) {
     }
     const tg = t.target;
     let mx = 0, my = 0, speedF = 1;
-    if (tg) {
+    const sep = !def.boss && !def.ghost && t.leapT <= 0;
+    if (tg && t.fuse <= 0) {
       const dx = tg.x - t.x, dy = tg.y - t.y, dist = Math.hypot(dx, dy) || 1;
       const ux = dx / dist, uy = dy / dist;
       if (def.boss) {
-        speedF = bossAI(t, dt, dist);
+        speedF = bossAI(t, dt, dist, ux, uy);
+        if (t.chargeT > 0) { mx = t.cvx; my = t.cvy; } else { mx = ux; my = uy; }
+      } else if (t.chargeT > 0) {
+        // Stampede: stur geradeaus, doppelt so schnell
+        t.chargeT -= dt; mx = t.cvx; my = t.cvy; speedF = 2.1;
+      } else if (def.bomb) {
         mx = ux; my = uy;
+        if (dist < def.r + 48 && t.spawnT <= 0 && t.stunT <= 0) t.fuse = 0.75;
+      } else if (def.leap) {
+        // Hüpftroll: ducken (Warnung), dann Sprung auf den Spieler
+        if (t.leapT > 0) { t.leapT -= dt; mx = t.lvx; my = t.lvy; speedF = t.lsp / def.spd; }
+        else if (t.prepT > 0) {
+          t.prepT -= dt; speedF = 0;
+          if (t.prepT <= 0) { t.lvx = ux; t.lvy = uy; t.lsp = Math.min(dist, 400) / 0.5; t.leapT = 0.5; }
+        } else {
+          mx = ux; my = uy;
+          t.abilCd -= dt;
+          if (t.abilCd <= 0 && dist < 420 && dist > 110 && t.stunT <= 0) { t.abilCd = rand(2.2, 3.4); t.prepT = 0.35; }
+        }
+      } else if (def.shaman) {
+        // Schamane: hält Abstand, heilt Trolle in der Nähe, ruft Wichtel
+        let f = 0;
+        if (dist > 360) f = 1; else if (dist < 260) f = -0.8;
+        mx = ux * f - uy * 0.4 * t.strafe; my = uy * f + ux * 0.4 * t.strafe;
+        t.healCd -= dt; t.abilCd -= dt;
+        if (t.healCd <= 0 && t.stunT <= 0) {
+          t.healCd = 4;
+          queryGrid(t.x, t.y, 220, o => { if (o !== t && !o.def.boss && d2(o.x, o.y, t.x, t.y) < 220 * 220) o.hp = Math.min(o.maxHp, o.hp + o.maxHp * 0.3); });
+          ev('w', r1(t.x), r1(t.y), 220, 2);
+        }
+        if (t.abilCd <= 0 && t.stunT <= 0) {
+          t.abilCd = 7;
+          for (let i = 0; i < 5; i++) {
+            const a = i / 5 * TAU;
+            spawnTroll('wichtel', clamp(t.x + Math.cos(a) * 50, 40, ARENA - 40), clamp(t.y + Math.sin(a) * 50, 40, ARENA - 40));
+          }
+        }
       } else if (def.ranged) {
         // Spucktroll: Abstand halten, seitlich kreisen und Steine spucken
         let f = 0;
@@ -877,70 +987,142 @@ function updateTrolls(dt) {
         my = uy * f + ux * 0.45 * t.strafe;
         t.atkCd -= dt;
         if (t.atkCd <= 0 && dist < 520 && t.stunT <= 0 && t.spawnT <= 0) {
-          t.atkCd = rand(2.0, 2.8);
-          G.rocks.push({ x: t.x, y: t.y - def.r * 0.4, vx: ux * 270, vy: uy * 270, life: 3, dmg: Math.round(7 * (1 + m * 0.06)), r: 8 });
+          t.atkCd = rand(1.8, 2.6);
+          G.rocks.push({ x: t.x, y: t.y - def.r * 0.4, vx: ux * 290, vy: uy * 290, life: 3, dmg: Math.round(8 * (1 + m * 0.1)), r: 8 });
         }
+      } else if (def.ghost) {
+        // Geisttroll: schnell, schlängelt sich durch die Horde
+        t.wob += dt * 5;
+        const s = Math.sin(t.wob) * 0.6;
+        mx = ux - uy * s; my = uy + ux * s;
       } else { mx = ux; my = uy; }
-      t.face = dx < 0 ? -1 : 1;
+      if (Math.abs(mx) > 0.05) t.face = mx < 0 ? -1 : 1;
     }
     let sp = def.spd * spdScale * speedF * (t.slowT > 0 ? 0.55 : 1);
-    if (t.stunT > 0 || t.lockT > 0) sp = 0;
+    if (t.stunT > 0 || t.lockT > 0 || t.fuse > 0) sp = 0;
     if (t.spawnT > 0) sp *= 0.3;
-    // Trennung von Nachbarn, damit die Horde nicht zu einem Punkt verklumpt
+    // Trennung von Nachbarn (höchstens 10 Prüfungen, damit auch 1500 Trolle flüssig laufen)
     let sx = 0, sy = 0;
-    if (!def.boss) {
-      queryGrid(t.x, t.y, def.r + 30, o => {
-        if (o === t) return;
-        const dx = t.x - o.x, dy = t.y - o.y, min = def.r + o.def.r, dd = dx * dx + dy * dy;
-        if (dd < min * min && dd > 0.01) {
-          const d = Math.sqrt(dd), push = (min - d) / d, w = o.def.mass / (def.mass + o.def.mass);
-          sx += dx * push * w; sy += dy * push * w;
+    if (sep) {
+      const cx = clamp((t.x / CELL) | 0, 0, GCOLS - 1), cy = clamp((t.y / CELL) | 0, 0, GCOLS - 1);
+      let checks = 0;
+      outer:
+      for (let yy = Math.max(0, cy - 1); yy <= Math.min(GCOLS - 1, cy + 1); yy++) {
+        for (let xx = Math.max(0, cx - 1); xx <= Math.min(GCOLS - 1, cx + 1); xx++) {
+          const cell = grid[yy * GCOLS + xx];
+          for (let i = 0; i < cell.length; i++) {
+            const o = cell[i];
+            if (o === t || o.dead || o.def.ghost) continue;
+            const dx = t.x - o.x, dy = t.y - o.y, min = def.r + o.def.r, dd = dx * dx + dy * dy;
+            if (dd < min * min && dd > 0.01) {
+              const d = Math.sqrt(dd), push = (min - d) / d, w = o.def.mass / (def.mass + o.def.mass);
+              sx += dx * push * w; sy += dy * push * w;
+              if (++checks >= 10) break outer;
+            }
+          }
         }
-      });
+      }
       const sl = Math.hypot(sx, sy);
       if (sl > 6) { sx *= 6 / sl; sy *= 6 / sl; }
     }
     t.x = clamp(t.x + (mx * sp + t.kx) * dt + sx * 0.35, 20, ARENA - 20);
     t.y = clamp(t.y + (my * sp + t.ky) * dt + sy * 0.35, 20, ARENA - 20);
     t.kx *= kDecay; t.ky *= kDecay;
-    t.anim += dt * sp * 0.06;
+    t.anim += dt * Math.min(sp, 400) * 0.06;
     // Kontaktschaden
-    if (t.spawnT <= 0 && t.stunT <= 0) {
+    if (t.spawnT <= 0 && t.stunT <= 0 && !def.bomb) {
       const rr = def.r + 16;
       for (const p of alive) {
-        if (!p.down && d2(t.x, t.y, p.x, p.y) < rr * rr && p.iframes <= 0 && p.invuln <= 0) hurtPlayer(p, def.dmg, t);
+        if (!p.down && p.iframes <= 0 && p.invuln <= 0 && d2(t.x, t.y, p.x, p.y) < rr * rr) {
+          hurtPlayer(p, def.boss && t.chargeT > 0 ? 65 : def.dmg, t);
+        }
       }
     }
   }
 }
 
-/** Bergkönig: angekündigter Stampf-Angriff und Beschwörungen. Gibt Tempofaktor zurück. */
-function bossAI(t, dt, dist) {
-  const phase2 = t.hp < t.maxHp * 0.5;
-  if (phase2 && t.phase === 1) { t.phase = 2; ev('b', 5); ev('s', 12, 0); }
-  if (t.lockT > 0) { t.lockT -= dt; return 0; }
-  t.stompCd -= dt; t.summonCd -= dt;
+/** Bergkönig – drei Phasen: Stampfen & Beschwören → + Ansturm & Steinhagel → + Schockringe & Felsentrolle.
+    Gibt den Tempofaktor zurück. */
+function bossAI(t, dt, dist, ux, uy) {
+  const f = t.hp / t.maxHp, ph = f > 0.66 ? 1 : f > 0.33 ? 2 : 3;
+  if (ph > t.phase) {
+    t.phase = ph;
+    ev('b', ph === 2 ? 5 : 7);
+    ev('s', 16, 120);
+    if (ph === 3) {
+      spawnTroll('fels', clamp(t.x + 220, 40, ARENA - 40), t.y);
+      spawnTroll('fels', clamp(t.x - 220, 40, ARENA - 40), t.y);
+    }
+  }
+  // Ansturm läuft: Trolle im Weg werden weggeschleudert
+  if (t.chargeT > 0) {
+    t.chargeT -= dt;
+    if (t.chargeT <= 0) t.lockT = 0.7; // kurz erschöpft
+    queryGrid(t.x, t.y, t.def.r + 20, o => {
+      if (o === t || o.def.elite) return;
+      const dx = o.x - t.x, dy = o.y - t.y, d = Math.hypot(dx, dy) || 1;
+      if (d < t.def.r + o.def.r) { o.kx += dx / d * 700; o.ky += dy / d * 700; }
+    });
+    return 1000 / t.def.spd;
+  }
+  if (t.lockT > 0) {
+    t.lockT -= dt;
+    if (t.lockT <= 0 && t.pendingCharge) { t.pendingCharge = false; t.chargeT = 1.05; ev('s', 8, 0); }
+    return 0;
+  }
+  const fast = ph === 3 ? 0.65 : ph === 2 ? 0.8 : 1;
+  t.stompCd -= dt; t.summonCd -= dt; t.chargeCd -= dt; t.hailCd -= dt; t.ringCd -= dt;
   if (t.stompCd <= 0) {
-    t.stompCd = phase2 ? 4.2 : 6.0;
-    const tele = phase2 ? 1.1 : 1.4;
-    G.stomps.push({ x: t.x, y: t.y, r: 260, t: tele, max: tele, boss: true });
-    const targets = G.alive.slice().sort((a, b) => d2(a.x, a.y, t.x, t.y) - d2(b.x, b.y, t.x, t.y)).slice(0, phase2 ? 3 : 1);
-    for (const p of targets) G.stomps.push({ x: p.x, y: p.y, r: 150, t: tele, max: tele, boss: false });
-    t.lockT = tele + 0.25;
+    t.stompCd = 5.5 * fast;
+    const tele = ph === 1 ? 1.3 : 1.0;
+    G.stomps.push({ x: t.x, y: t.y, r: 290, t: tele, max: tele, boss: true });
+    const targets = G.alive.slice().sort((a, b) => d2(a.x, a.y, t.x, t.y) - d2(b.x, b.y, t.x, t.y)).slice(0, ph + 1);
+    for (const p of targets) G.stomps.push({ x: p.x, y: p.y, r: 160, t: tele, max: tele, boss: false });
+    t.lockT = tele + 0.2;
     ev('S');
     return 0;
   }
+  if (ph >= 2 && t.chargeCd <= 0 && dist > 150) {
+    // Ansturm: rote Linie warnt 0,9 s, dann rast er los
+    t.chargeCd = 7 * fast;
+    const len = 1050;
+    t.cvx = ux; t.cvy = uy;
+    G.lines.push({ x1: t.x, y1: t.y, x2: t.x + ux * len, y2: t.y + uy * len, w: t.def.r * 1.7, t: 0.9, max: 0.9 });
+    t.lockT = 0.9; t.pendingCharge = true;
+    ev('C');
+    return 0;
+  }
+  if (ph >= 2 && t.hailCd <= 0) {
+    // Steinhagel: viele kleine Einschläge um jeden Spieler
+    t.hailCd = 9 * fast;
+    for (const p of G.alive) {
+      const n = ph === 3 ? 6 : 4;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * TAU, d = Math.random() * 230, tt = 1.0 + i * 0.15;
+        G.stomps.push({ x: clamp(p.x + Math.cos(a) * d, 30, ARENA - 30), y: clamp(p.y + Math.sin(a) * d, 30, ARENA - 30), r: 85, t: tt, max: tt, boss: false, hail: true });
+      }
+    }
+    ev('S');
+  }
+  if (ph >= 3 && t.ringCd <= 0) {
+    // Schockring mit zwei Lücken – durch die Lücke laufen oder mit Dash durchspringen
+    t.ringCd = 5.5;
+    const g1 = Math.random() * TAU;
+    G.rings.push({ x: t.x, y: t.y, r: t.def.r, v: 270, max: 1300, g1, g2: g1 + Math.PI + rand(-0.8, 0.8), hit: new Set() });
+    ev('w', r1(t.x), r1(t.y), 200, 1);
+  }
   if (t.summonCd <= 0) {
-    t.summonCd = phase2 ? 8 : 11;
-    const list = ['wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'moos', 'moos'];
-    if (phase2) list.push('keule', 'spuck');
+    t.summonCd = ph === 3 ? 8 : 10;
+    const list = ['wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'wichtel', 'bomb', 'bomb', 'moos', 'spring'];
+    if (ph >= 2) list.push('keule', 'keule', 'shaman', 'ghost', 'ghost');
+    if (ph === 3) list.push('panzer', 'panzer', 'bomb', 'bomb');
     list.forEach((ty, i) => {
       const a = i / list.length * TAU;
-      spawnTroll(ty, clamp(t.x + Math.cos(a) * 150, 40, ARENA - 40), clamp(t.y + Math.sin(a) * 150, 40, ARENA - 40));
+      spawnTroll(ty, clamp(t.x + Math.cos(a) * 180, 40, ARENA - 40), clamp(t.y + Math.sin(a) * 180, 40, ARENA - 40));
     });
-    ev('w', r1(t.x), r1(t.y), 170, 3);
+    ev('w', r1(t.x), r1(t.y), 190, 3);
   }
-  return dist > 60 ? (phase2 ? 1.25 : 1) : 0;
+  return dist > 70 ? (ph === 3 ? 1.35 : ph === 2 ? 1.15 : 1) : 0;
 }
 
 function updateStomps(dt) {
@@ -953,27 +1135,87 @@ function updateStomps(dt) {
       if (p.down) continue;
       const dd = d2(p.x, p.y, s.x, s.y);
       if (dd < (s.r + 14) * (s.r + 14)) {
-        hurtPlayer(p, s.boss ? 38 : 30, null, true);
+        hurtPlayer(p, s.boss ? 40 : s.hail ? 28 : 32, null, true);
         const d = Math.sqrt(dd) || 1;
         pushPlayer(p, (p.x - s.x) / d * 700, (p.y - s.y) / d * 700);
       }
     }
     ev('T', r1(s.x), r1(s.y), s.r);
-    // Phase 2: Steinring vom Boss
-    if (s.boss && G.boss && !G.boss.dead && G.boss.phase === 2) {
-      for (let k = 0; k < 12; k++) {
-        const a = k / 12 * TAU;
-        G.rocks.push({ x: s.x, y: s.y, vx: Math.cos(a) * 240, vy: Math.sin(a) * 240, life: 3.5, dmg: 10, r: 10 });
+    // ab Phase 2: Steinring vom Boss
+    if (s.boss && G.boss && !G.boss.dead && G.boss.phase >= 2) {
+      const n = G.boss.phase === 3 ? 18 : 12;
+      for (let k = 0; k < n; k++) {
+        const a = k / n * TAU;
+        G.rocks.push({ x: s.x, y: s.y, vx: Math.cos(a) * 260, vy: Math.sin(a) * 260, life: 3.5, dmg: 12, r: 10 });
+      }
+    }
+  }
+}
+/** Schockringe des Bergkönigs */
+const RING_GAP = 0.55;
+function angDiff(a, b) { const d = Math.abs(a - b) % TAU; return d > Math.PI ? TAU - d : d; }
+function updateRings(dt) {
+  for (let i = G.rings.length - 1; i >= 0; i--) {
+    const g = G.rings[i];
+    g.r += g.v * dt;
+    if (g.r > g.max) { G.rings.splice(i, 1); continue; }
+    for (const p of G.alive) {
+      if (p.down || g.hit.has(p.num)) continue;
+      const d = Math.sqrt(d2(p.x, p.y, g.x, g.y));
+      if (Math.abs(d - g.r) < 22) {
+        const a = Math.atan2(p.y - g.y, p.x - g.x);
+        if (angDiff(a, g.g1) < RING_GAP / 2 || angDiff(a, g.g2) < RING_GAP / 2) continue; // in der Lücke
+        g.hit.add(p.num);
+        hurtPlayer(p, 34, null, true);
+        pushPlayer(p, (p.x - g.x) / (d || 1) * 500, (p.y - g.y) / (d || 1) * 500);
+      }
+    }
+  }
+}
+
+/* --- Explosionen (Warteschlange → sichtbare Kettenreaktionen über mehrere Frames) --- */
+function queueExplosion(x, y, r, dmg, src, playerDmg, nuke) {
+  if (G.explQ.length > 1200) return;
+  G.explQ.push({ x, y, r, dmg, src, pd: playerDmg || 0, nuke: !!nuke });
+}
+function processExplosions() {
+  let n = 0;
+  while (G.explQ.length && n < 25) {
+    const e = G.explQ.shift();
+    n++;
+    ev('x', r1(e.x), r1(e.y), r1(e.r));
+    if (e.nuke) {
+      queryGrid(e.x, e.y, e.r, t => { if (!t.def.elite && !t.def.boss && d2(t.x, t.y, e.x, e.y) < e.r * e.r) killTroll(t, e.src); });
+      continue;
+    }
+    queryGrid(e.x, e.y, e.r, t => {
+      const dx = t.x - e.x, dy = t.y - e.y, dd = dx * dx + dy * dy, rr = e.r + t.def.r * 0.5;
+      if (dd < rr * rr) { const d = Math.sqrt(dd) || 1; damageTroll(t, e.dmg, e.src, dx / d * 420, dy / d * 420); }
+    });
+    if (e.pd) {
+      for (const p of G.alive) {
+        const dd = d2(p.x, p.y, e.x, e.y), rr = e.r * 0.85;
+        if (!p.down && dd < rr * rr) {
+          hurtPlayer(p, e.pd, null, true);
+          const d = Math.sqrt(dd) || 1;
+          pushPlayer(p, (p.x - e.x) / d * 450, (p.y - e.y) / d * 450);
+        }
       }
     }
   }
 }
 
 /* --- Schaden & Tod --- */
+const STREAKS = [50, 150, 300, 600, 1000, 2000];
 function damageTroll(t, amount, src, kx, ky) {
   if (t.dead) return;
-  const crit = Math.random() < 0.08;
-  const a = Math.max(1, Math.round(amount * (crit ? 2 : 1)));
+  let a = amount;
+  if (src && src.pass && src.pass.rage) a *= 1 + 0.15 * src.pass.rage * (1 - clamp(src.hp / Math.max(1, src.maxHp), 0, 1));
+  if (t.frozenT > 0) a *= 1.5;              // gefroren: zerspringt leichter
+  if (t.def.armor) a *= 1 - t.def.armor;     // Panzertroll
+  const crit = Math.random() < (src && src.crit ? src.crit : 0.08);
+  if (crit) a *= src && src.critMul ? src.critMul : 2;
+  a = Math.max(1, Math.round(a));
   t.hp -= a;
   t.flash = 0.09;
   if (kx || ky) { const inv = 1 / t.def.mass; t.kx += kx * inv; t.ky += ky * inv; }
@@ -982,38 +1224,52 @@ function damageTroll(t, amount, src, kx, ky) {
   if (t.hp <= 0) killTroll(t, src);
 }
 function killTroll(t, src) {
+  if (t.dead) return;
   t.dead = true;
   G.kills++;
   if (src) src.kills++;
   G.combo++; G.comboT = 2.5;
   if (G.combo > G.bestCombo) G.bestCombo = G.combo;
+  if (G.streak < STREAKS.length && G.combo >= STREAKS[G.streak]) { ev('b', 10 + G.streak); G.streak++; }
   const d = t.def, big = d.elite || d.boss;
   ev('k', r1(t.x), r1(t.y), t.ti, big ? 1 : 0);
   if (d.boss) {
     // Sieg! Alle anderen Trolle zerplatzen, viel Gold
-    for (let i = 0; i < 14; i++) spawnGold(t.x + rand(-60, 60), t.y + rand(-60, 60));
+    for (let i = 0; i < 25; i++) spawnGold(t.x + rand(-80, 80), t.y + rand(-80, 80));
     let n = 0;
     for (const o of G.trolls) {
       if (o.dead) continue;
       o.dead = true;
-      if (n++ < 60) ev('k', r1(o.x), r1(o.y), o.ti, 0);
+      if (n++ < 80) ev('k', r1(o.x), r1(o.y), o.ti, 0);
     }
-    G.stomps.length = 0;
-    G.rocks.length = 0;
+    G.stomps.length = 0; G.rocks.length = 0; G.rings.length = 0; G.lines.length = 0; G.explQ.length = 0;
     G.winT = 3;
     ev('b', 4);
-    ev('s', 30, 350);
+    ev('s', 34, 400);
     return;
   }
   if (d.xp) {
-    if (big) for (let i = 0; i < 6; i++) spawnGem(t.x + rand(-30, 30), t.y + rand(-30, 30), Math.ceil(d.xp / 3));
+    if (big) for (let i = 0; i < 8; i++) spawnGem(t.x + rand(-30, 30), t.y + rand(-30, 30), Math.ceil(d.xp / 3));
     else spawnGem(t.x, t.y, d.xp);
   }
+  const gm = src && src.goldMul ? src.goldMul : 1;
   if (d.elite) {
-    const n = randi(4, 6);
+    const n = randi(5, 8);
     for (let i = 0; i < n; i++) spawnGold(t.x + rand(-25, 25), t.y + rand(-25, 25));
-    ev('s', 14, 90);
-  } else if (Math.random() < d.gold) spawnGold(t.x, t.y);
+    spawnMeat(t.x, t.y);
+    ev('s', 16, 100);
+  } else {
+    if (Math.random() < d.gold * gm) spawnGold(t.x, t.y);
+    if (Math.random() < 0.004) spawnMeat(t.x, t.y);
+  }
+  // Lebensraub
+  if (src && src.pass && src.pass.leech && !src.down && !src.gone) src.hp = Math.min(src.maxHp, src.hp + 0.4 * src.pass.leech);
+  // Platzende Trolle
+  if (src && src.pass && src.pass.blast && Math.random() < 0.07 * src.pass.blast) {
+    queueExplosion(t.x, t.y, 85 * (src.area || 1), (25 + 12 * src.pass.blast) * (src.dmgMul || 1), src, 0);
+  }
+  // Sprengtroll erschossen → explodiert in der Horde (trifft keine Spieler)
+  if (d.bomb) queueExplosion(t.x, t.y, 115 * (src && src.area ? src.area : 1), 70 * (src && src.dmgMul ? src.dmgMul : 1), src, 0);
   if (d.split) {
     // Moostroll spaltet sich in 3 Wichtel
     for (let i = 0; i < 3; i++) {
@@ -1022,14 +1278,14 @@ function killTroll(t, src) {
       if (w) { w.maxHp *= 0.7; w.hp = w.maxHp; w.kx = Math.cos(a) * 260; w.ky = Math.sin(a) * 260; w.spawnT = 0.1; }
     }
   }
-  if (t.ti === 1) ev('s', 3, 0);
+  if (t.ti === 1 || d.armor) ev('s', 3, 0);
 }
 
 function hurtPlayer(p, dmg, t, force) {
   if (p.down || p.invuln > 0) return;
   if (!force && p.iframes > 0) return;
   const m = G.time / 60;
-  let amount = t ? dmg * (1 + m * 0.06) : dmg;
+  let amount = t && !t.def.boss ? dmg * (1 + m * 0.12) : dmg;
   amount = Math.max(1, Math.round(amount - p.armor));
   p.hp -= amount;
   p.iframes = 0.5;
@@ -1067,10 +1323,10 @@ function updateRevive(dt) {
 
 /* --- Waffen --- */
 function updateWeapons(p, dt) {
-  const W = p.weapons, wt = p.wt;
+  const W = p.weapons, wt = p.wt, area = p.area || 1, multi = p.multi || 0;
   // Orbit-Klingen
   if (W.orbit) {
-    const o = orbitParams(W.orbit), dmg = o.dmg * p.dmgMul;
+    const o = orbitParams(W.orbit, multi, p.pass.area), dmg = o.dmg * p.dmgMul;
     for (let i = 0; i < o.n; i++) {
       const a = G.time * o.speed + i * TAU / o.n;
       const bx = p.x + Math.cos(a) * o.rad, by = p.y + Math.sin(a) * o.rad;
@@ -1091,7 +1347,7 @@ function updateWeapons(p, dt) {
       const first = nearestTroll(p.x, p.y, 480);
       if (first) {
         wt.chain = (1.5 - 0.1 * W.chain) * p.cdMul;
-        const jumps = 2 + W.chain, dmg = (16 + 8 * W.chain) * p.dmgMul;
+        const jumps = 2 + W.chain + multi, dmg = (16 + 8 * W.chain) * p.dmgMul;
         const hit = new Set(), pts = [r1(p.x), r1(p.y)];
         let cur = first;
         for (let j = 0; j <= jumps && cur; j++) {
@@ -1109,7 +1365,7 @@ function updateWeapons(p, dt) {
   if (W.shock) {
     wt.shock -= dt;
     if (wt.shock <= 0) {
-      const R = 130 + 25 * W.shock;
+      const R = (130 + 25 * W.shock) * area;
       if (nearestTroll(p.x, p.y, R)) {
         wt.shock = (2.6 - 0.2 * W.shock) * p.cdMul;
         const dmg = (18 + 9 * W.shock) * p.dmgMul;
@@ -1120,7 +1376,7 @@ function updateWeapons(p, dt) {
             damageTroll(t, dmg, p, dx / d * f, dy / d * f);
           }
         });
-        ev('w', r1(p.x), r1(p.y), R, 0);
+        ev('w', r1(p.x), r1(p.y), r1(R), 0);
       } else wt.shock = 0.15;
     }
   }
@@ -1129,7 +1385,7 @@ function updateWeapons(p, dt) {
     wt.thorn -= dt;
     if (wt.thorn <= 0) {
       wt.thorn = 0.45;
-      const R = thornRadius(W.thorn), dmg = (5 + 3 * W.thorn) * p.dmgMul;
+      const R = thornRadius(W.thorn, p.pass.area), dmg = (5 + 3 * W.thorn) * p.dmgMul;
       queryGrid(p.x, p.y, R, t => {
         const rr = R + t.def.r * 0.5;
         if (d2(p.x, p.y, t.x, t.y) < rr * rr) { t.slowT = 0.6; damageTroll(t, dmg, p, 0, 0); }
@@ -1141,21 +1397,85 @@ function updateWeapons(p, dt) {
     wt.axe -= dt;
     if (wt.axe <= 0) {
       wt.axe = (1.4 - 0.09 * W.axe) * p.cdMul;
-      const n = 1 + Math.floor(W.axe / 2), dmg = (20 + 9 * W.axe) * p.dmgMul;
+      const n = 1 + Math.floor(W.axe / 2) + Math.floor((multi + 1) / 2), dmg = (20 + 9 * W.axe) * p.dmgMul;
       const tg = nearestTroll(p.x, p.y, 650);
       const base = tg ? Math.atan2(tg.y - p.y, tg.x - p.x) : (p.facing < 0 ? Math.PI : 0);
       for (let i = 0; i < n; i++) {
         const a = base + (i - (n - 1) / 2) * 0.28;
-        G.axes.push({ x: p.x, y: p.y, vx: Math.cos(a) * 560, vy: Math.sin(a) * 560, rot: 0, life: 1.3, dmg, owner: p, hit: new Set() });
+        G.axes.push({ kind: 0, x: p.x, y: p.y, vx: Math.cos(a) * 560, vy: Math.sin(a) * 560, rot: 0, life: 1.3, dmg, owner: p, hit: new Set() });
       }
       if (p.num === Net.myNum) Sfx.play('axe');
+    }
+  }
+  // Flammenspur: brennender Boden hinter dem Spieler
+  if (W.fire && d2(p.x, p.y, p.lfx, p.lfy) > 22 * 22) {
+    p.lfx = p.x; p.lfy = p.y;
+    G.fires.push({ x: p.x, y: p.y, r: (26 + 5 * W.fire) * area, life: 1.4 + 0.4 * W.fire, max: 1.4 + 0.4 * W.fire, dmg: (4 + 3 * W.fire) * p.dmgMul, owner: p });
+    if (G.fires.length > 240) G.fires.shift();
+  }
+  // Bumerang
+  if (W.boom) {
+    wt.boom -= dt;
+    if (wt.boom <= 0) {
+      wt.boom = (2.2 - 0.15 * W.boom) * p.cdMul;
+      const n = 1 + Math.floor(W.boom / 3) + Math.floor(multi / 2), dmg = (18 + 8 * W.boom) * p.dmgMul;
+      const tg = nearestTroll(p.x, p.y, 600);
+      const base = tg ? Math.atan2(tg.y - p.y, tg.x - p.x) : (p.facing < 0 ? Math.PI : 0);
+      for (let i = 0; i < n; i++) {
+        const a = base + (i - (n - 1) / 2) * 0.5;
+        G.axes.push({ kind: 1, x: p.x, y: p.y, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640, rot: 0, t: 0, out: 0.6, back: false, life: 3, dmg, owner: p, hit: new Set() });
+      }
+    }
+  }
+  // Meteor
+  if (W.meteor) {
+    wt.meteor -= dt;
+    if (wt.meteor <= 0) {
+      const cands = [];
+      queryGrid(p.x, p.y, 520, t => { if (d2(p.x, p.y, t.x, t.y) < 520 * 520) cands.push(t); });
+      if (cands.length) {
+        wt.meteor = (3.4 - 0.3 * W.meteor) * p.cdMul;
+        const n = 1 + Math.floor(W.meteor / 2) + Math.floor(multi / 2);
+        for (let i = 0; i < n; i++) {
+          const t = cands[Math.floor(Math.random() * cands.length)], tt = 0.55 + i * 0.12;
+          G.meteors.push({ x: t.x + rand(-20, 20), y: t.y + rand(-20, 20), t: tt, max: tt, r: (70 + 12 * W.meteor) * area, dmg: (45 + 22 * W.meteor) * p.dmgMul, owner: p });
+        }
+      } else wt.meteor = 0.3;
+    }
+  }
+  // Frostnova
+  if (W.frost) {
+    wt.frost -= dt;
+    if (wt.frost <= 0) {
+      const R = (150 + 25 * W.frost) * area;
+      if (nearestTroll(p.x, p.y, R)) {
+        wt.frost = (4.6 - 0.35 * W.frost) * p.cdMul;
+        const dur = 1.2 + 0.2 * W.frost, dmg = (10 + 6 * W.frost) * p.dmgMul;
+        queryGrid(p.x, p.y, R, t => {
+          if (d2(p.x, p.y, t.x, t.y) > (R + t.def.r) * (R + t.def.r)) return;
+          if (!t.def.boss) { t.frozenT = dur; t.stunT = Math.max(t.stunT, dur); }
+          damageTroll(t, dmg, p, 0, 0);
+        });
+        ev('w', r1(p.x), r1(p.y), r1(R), 5);
+      } else wt.frost = 0.2;
     }
   }
 }
 function updateAxes(dt) {
   for (let i = G.axes.length - 1; i >= 0; i--) {
     const a = G.axes[i];
-    a.life -= dt; a.x += a.vx * dt; a.y += a.vy * dt; a.rot += dt * 16;
+    a.life -= dt; a.rot += dt * (a.kind ? 22 : 16);
+    if (a.kind === 1) {
+      // Bumerang: erst hinaus (abbremsen), dann zurück zum Werfer – trifft auf dem Rückweg erneut
+      a.t += dt;
+      if (!a.back && a.t >= a.out) { a.back = true; a.hit.clear(); }
+      if (a.back) {
+        const o = a.owner, dx = o.x - a.x, dy = o.y - a.y, d = Math.hypot(dx, dy) || 1;
+        if (d < 30 || o.gone) { G.axes.splice(i, 1); continue; }
+        a.vx = dx / d * 720; a.vy = dy / d * 720;
+      } else { const k = Math.pow(0.25, dt); a.vx *= k; a.vy *= k; }
+    }
+    a.x += a.vx * dt; a.y += a.vy * dt;
     if (a.life <= 0 || a.x < -50 || a.x > ARENA + 50 || a.y < -50 || a.y > ARENA + 50) { G.axes.splice(i, 1); continue; }
     queryGrid(a.x, a.y, 24, t => {
       if (a.hit.has(t.id)) return;
@@ -1163,6 +1483,63 @@ function updateAxes(dt) {
       if (d2(a.x, a.y, t.x, t.y) < rr * rr) { a.hit.add(t.id); damageTroll(t, a.dmg, a.owner, a.vx * 0.25, a.vy * 0.25); }
     });
   }
+}
+/** Brennender Boden: alle 0,3 s Schaden */
+function updateFires(dt) {
+  for (let i = G.fires.length - 1; i >= 0; i--) { G.fires[i].life -= dt; if (G.fires[i].life <= 0) G.fires.splice(i, 1); }
+  G.fireT -= dt;
+  if (G.fireT > 0) return;
+  G.fireT = 0.3;
+  for (const f of G.fires) {
+    queryGrid(f.x, f.y, f.r, t => {
+      const rr = f.r + t.def.r * 0.5;
+      if (d2(f.x, f.y, t.x, t.y) < rr * rr) damageTroll(t, f.dmg, f.owner, 0, 0);
+    });
+  }
+}
+function updateMeteors(dt) {
+  for (let i = G.meteors.length - 1; i >= 0; i--) {
+    const mt = G.meteors[i];
+    mt.t -= dt;
+    if (mt.t > 0) continue;
+    G.meteors.splice(i, 1);
+    queueExplosion(mt.x, mt.y, mt.r, mt.dmg, mt.owner, 0);
+    G.fires.push({ x: mt.x, y: mt.y, r: mt.r * 0.55, life: 2.5, max: 2.5, dmg: mt.dmg * 0.12, owner: mt.owner });
+    if (G.fires.length > 240) G.fires.shift();
+    ev('s', 4, 0);
+  }
+}
+/** Geisterwölfe jagen Trolle in der Nähe ihres Besitzers */
+function updatePets(p, dt) {
+  const want = p.weapons.wolf && !p.down && !p.gone ? wolfCount(p.weapons.wolf, p.pass.multi) : 0;
+  while (p.pets.length < want) p.pets.push({ x: p.x + rand(-30, 30), y: p.y + rand(-30, 30), tgt: null, re: 0, cd: 0, face: 1, a: Math.random() * TAU });
+  if (p.pets.length > want) p.pets.length = want;
+  if (!want) return;
+  const dmg = (14 + 8 * p.weapons.wolf) * p.dmgMul;
+  for (const w of p.pets) {
+    w.re -= dt; w.cd -= dt;
+    if (w.re <= 0 || !w.tgt || w.tgt.dead) {
+      w.re = 0.4;
+      w.tgt = nearestTroll(w.x, w.y, 380);
+      if (w.tgt && d2(w.tgt.x, w.tgt.y, p.x, p.y) > 600 * 600) w.tgt = null;
+    }
+    let tx, ty, sp = 440;
+    if (w.tgt && !w.tgt.dead) { tx = w.tgt.x; ty = w.tgt.y; }
+    else { w.a += dt * 2; tx = p.x + Math.cos(w.a) * 60; ty = p.y + Math.sin(w.a) * 60; sp = 300; }
+    const dx = tx - w.x, dy = ty - w.y, d = Math.hypot(dx, dy) || 1;
+    if (d > 4) { const s = Math.min(d, sp * dt); w.x += dx / d * s; w.y += dy / d * s; if (Math.abs(dx) > 1) w.face = dx < 0 ? -1 : 1; }
+    if (w.tgt && !w.tgt.dead && d < w.tgt.def.r + 14 && w.cd <= 0) {
+      w.cd = 0.45;
+      damageTroll(w.tgt, dmg, p, dx / d * 200, dy / d * 200);
+      ev('W', r1(w.x), r1(w.y));
+    }
+    if (d2(w.x, w.y, p.x, p.y) > 900 * 900) { w.x = p.x; w.y = p.y; }
+  }
+}
+function spawnMeat(x, y) {
+  const a = Math.random() * TAU, s = rand(60, 140);
+  G.meats.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, tgt: null, sp: 0 });
+  if (G.meats.length > 30) G.meats.shift();
 }
 function updateRocks(dt) {
   for (let i = G.rocks.length - 1; i >= 0; i--) {
@@ -1257,7 +1634,7 @@ function hostAbility(p) {
 
 /* --- XP-Kristalle & Goldsäcke --- */
 function spawnGem(x, y, v) {
-  if (G.gems.length >= 400) {
+  if (G.gems.length >= 500) {
     // zu viele Kristalle: Wert auf einen nahen Kristall übertragen
     let best = null, bd = Infinity;
     for (let i = G.gems.length - 1, c = 0; i >= 0 && c < 40; i--, c++) {
@@ -1295,6 +1672,7 @@ function updatePickups(dt) {
   };
   step(G.gems, (g, p) => { addXP(g.v * p.xpMul); ev('g', p.num, g.v); });
   step(G.golds, (g) => { G.goldRun++; ev('G', r1(g.x), r1(g.y)); });
+  step(G.meats, (g, p) => { p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.3); ev('E', r1(g.x), r1(g.y), p.num); });
 }
 
 /* --- Level-ups & Upgrade-Karten --- */
@@ -1335,6 +1713,8 @@ function rollCards(p) {
   }
   // seltene Team-Karte
   if (G.warcry < 5 && Math.random() < 0.08) out[out.length < 3 ? out.length : randi(0, 2)] = 'warcry';
+  if (Math.random() < 0.04) out[out.length < 3 ? out.length : randi(0, 2)] = 'vacuum';
+  if (Math.random() < 0.03) out[out.length < 3 ? out.length : randi(0, 2)] = 'nuke';
   const fillers = ['heal', 'gold'];
   let fi = 0;
   while (out.length < 3) out.push(fillers[fi++ % 2]);
@@ -1355,6 +1735,18 @@ function applyCard(p, idx) {
   else if (k === 'p' && PASSIVES[v]) p.pass[v] = Math.min(5, p.pass[v] + 1);
   else if (id === 'warcry') {
     if (G.warcry < 5) { G.warcry++; for (const q of G.players) recalcPlayer(q); ev('b', 2); }
+  } else if (id === 'vacuum') {
+    // Trollmagnet: alle Kristalle und Goldsäcke der Karte fliegen zu dir
+    for (const g of G.gems) { g.tgt = p; g.sp = 300; }
+    for (const g of G.golds) { g.tgt = p; g.sp = 300; }
+    ev('b', 9);
+  } else if (id === 'nuke') {
+    // Bombenhagel: jeder normale Troll im weiten Umkreis explodiert – als Kettenreaktion
+    const list = G.trolls.filter(t => !t.dead && !t.def.elite && !t.def.boss && d2(t.x, t.y, p.x, p.y) < 1100 * 1100);
+    list.sort((a, b) => d2(a.x, a.y, p.x, p.y) - d2(b.x, b.y, p.x, p.y));
+    for (const t of list) queueExplosion(t.x, t.y, 45, 0, p, 0, true);
+    ev('b', 16);
+    ev('s', 22, 150);
   } else if (id === 'heal') p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.4);
   else if (id === 'gold') G.goldRun += 2;
   recalcPlayer(p);
@@ -1550,33 +1942,65 @@ function smoothPlayers(list, dt) {
    6) EFFEKTE – rein lokal, werden über Ereignisse ausgelöst
    ===================================================================== */
 const FX = {
-  parts: [], texts: [], arcs: [], waves: [], bolts: [], splats: [],
+  parts: [], texts: [], arcs: [], waves: [], bolts: [], splats: [], gibs: [], booms: [],
   shake: 0, hitstop: 0, hurt: 0, levelFlash: 0, banner: null, gemChain: 0, gemT: 0
 };
+const BLOOD = ['#7a0f0f', '#a01818', '#5a0a0a', '#8e1414'];
 const KILL_COLORS = [
   ['#8fc456', '#5e8f2f', '#c8e68a', '#3f6b1f'],   // Wichtel
   ['#7f8b70', '#525d48', '#8b5a2b', '#a9b39a'],   // Keulentroll
   ['#a3a85e', '#6e7438', '#8a8a8a', '#c9cc8a'],   // Spucktroll
   ['#4f7d3c', '#7fb85a', '#2f5524', '#a8e070'],   // Moostroll
   ['#9a9ea2', '#6c7074', '#c9c9c9', '#5f8a3c'],   // Felsentroll
-  ['#8a8f9c', '#f4c35a', '#5a5e6a', '#ff6a4a']    // Bergkönig
+  ['#8a8f9c', '#f4c35a', '#5a5e6a', '#ff6a4a'],   // Bergkönig
+  ['#a0523a', '#3a2a20', '#ff9a3a', '#6e3424'],   // Sprengtroll
+  ['#6c7a5c', '#9aa0a8', '#454f3a', '#c9ccd2'],   // Panzertroll
+  ['#5fa58a', '#3a6e5a', '#8fd0b0', '#2a4e40'],   // Hüpftroll
+  ['#8a7a4a', '#e8e0c8', '#5a4e2e', '#7fff8a'],   // Schamanentroll
+  ['#a8d8e8', '#e0f6ff', '#6a9ab0', '#ffffff']    // Geisttroll
 ];
-const WAVE_COLORS = ['255,170,80', '255,210,120', '120,255,140', '190,120,255', '255,255,255'];
+const WAVE_COLORS = ['255,170,80', '255,210,120', '120,255,140', '190,120,255', '255,255,255', '150,220,255'];
 const BANNERS = [
   ['Ein Felsentroll naht!', 'Elite – droppt mehrere Goldsäcke', '#ff9d5c'],
   ['DER BERGKÖNIG ERWACHT!', 'Besiegt ihn für den Sieg!', '#ff5a4a'],
   ['KRIEGSRUF!', '+10 % Schaden für das ganze Team', '#ff7a5a'],
   ['Eine Horde stürmt heran!', '', '#c8e68a'],
   ['DER BERGKÖNIG IST GEFALLEN!', 'Sieg!', '#f4c35a'],
-  ['Der Bergkönig tobt!', 'Phase 2 – mehr Stampfer, Steinhagel!', '#ff5a4a']
+  ['Der Bergkönig tobt!', 'Phase 2 – Ansturm und Steinhagel!', '#ff5a4a'],
+  ['STAMPEDE!', 'Eine Trollwelle walzt heran – ausweichen!', '#ffb03a'],
+  ['DER BERGKÖNIG RAST!', 'Phase 3 – Schockringe! Lauf durch die Lücken!', '#ff2a2a'],
+  ['Zwei Felsentrolle!', 'Doppelte Elite – doppeltes Gold', '#ff9d5c'],
+  ['TROLLMAGNET!', 'Alle Kristalle gehören dir', '#7cf3ff'],
+  ['GEMETZEL!', '50er Combo', '#ffffff'],
+  ['MASSAKER!', '150er Combo', '#ffd84a'],
+  ['TROLLSTURM!', '300er Combo', '#ff9a3a'],
+  ['UNAUFHALTSAM!', '600er Combo', '#ff5a4a'],
+  ['SACKMEISTER!!', '1000er Combo', '#ff3a8a'],
+  ['GOTTGLEICH!', '2000er Combo', '#c86aff'],
+  ['BOMBENHAGEL!', 'Alles fliegt in die Luft', '#ff7a2a']
 ];
 
+/** Fleischbrocken: fliegen in einem Bogen, hüpfen kurz und bleiben liegen */
+function spawnGibs(x, y, n, colors, power) {
+  for (let i = 0; i < n; i++) {
+    if (FX.gibs.length >= 700) FX.gibs.shift();
+    const a = Math.random() * TAU, s = power * (0.3 + Math.random() * 0.9);
+    FX.gibs.push({ x, y, z: 6, vx: Math.cos(a) * s, vy: Math.sin(a) * s * 0.7, vz: rand(160, 380), life: rand(4, 7), size: rand(2.5, 5.5), c: pick(colors), bled: false });
+  }
+}
+/** Blutlache mit unregelmäßigem Rand */
+function addSplat(x, y, r, c) {
+  if (FX.splats.length >= 400) FX.splats.shift();
+  const ci = Math.max(0, SPLAT_COLORS.indexOf(c));
+  FX.splats.push({ x, y, r, ci, v: Math.floor(Math.random() * SPLAT_VARIANTS), life: 14 });
+}
 function resetFX() {
   FX.parts.length = 0; FX.texts.length = 0; FX.arcs.length = 0; FX.waves.length = 0; FX.bolts.length = 0; FX.splats.length = 0;
+  FX.gibs.length = 0; FX.booms.length = 0;
   FX.shake = 0; FX.hitstop = 0; FX.hurt = 0; FX.levelFlash = 0; FX.banner = null; FX.gemChain = 0; FX.gemT = 0;
 }
 function addPart(x, y, vx, vy, life, size, color, grav, drag) {
-  if (FX.parts.length >= 1400) return;
+  if (FX.parts.length >= 1100) return;
   FX.parts.push({ x, y, vx, vy, life, max: life, size, color, grav: grav || 0, drag: drag === undefined ? 0.92 : drag });
 }
 function burst(x, y, colors, count, speed, size, grav) {
@@ -1606,15 +2030,22 @@ function handleEvent(e) {
     case 'd': { // Schadenszahl
       const x = e[1], y = e[2], a = e[3], crit = e[4];
       addText(x, y - 8, crit ? a + '!' : String(a), crit ? '#ffd84a' : '#ffffff', crit ? 22 : 15);
-      if (isNear(x, y)) Sfx.play('hit');
+      if (isNear(x, y)) {
+        Sfx.play('hit');
+        // Blutspritzer
+        for (let i = 0; i < 2; i++) addPart(x + rand(-6, 6), y + 8, rand(-90, 90), rand(-140, -40), rand(0.3, 0.55), rand(2, 3.5), pick(BLOOD), 600, 0.95);
+      }
       break;
     }
-    case 'k': { // Troll besiegt: Partikel-Explosion
+    case 'k': { // Troll besiegt: Partikel-Explosion + Gore
       const x = e[1], y = e[2], ti = e[3], big = e[4];
       const cols = KILL_COLORS[ti] || KILL_COLORS[0], def = TT[TYPE_KEYS[ti]] || TT.wichtel;
-      burst(x, y, cols, big ? 70 : Math.round(10 + def.r * 0.6), big ? 460 : 200 + def.r * 4, big ? 7 : 3 + def.r * 0.09, 0);
-      if (FX.splats.length > 160) FX.splats.shift();
-      FX.splats.push({ x, y, r: def.r * (big ? 1.6 : 1.1), c: cols[1], life: 7, rot: Math.random() * TAU });
+      burst(x, y, cols, big ? 70 : Math.round(8 + def.r * 0.5), big ? 460 : 200 + def.r * 4, big ? 7 : 3 + def.r * 0.09, 0);
+      burst(x, y, BLOOD, big ? 50 : Math.round(6 + def.r * 0.4), big ? 380 : 160 + def.r * 3, big ? 6 : 3, 0);
+      if (!def.ghost) {
+        spawnGibs(x, y, def.boss ? 80 : big ? 26 : Math.round(3 + def.r / 6), [BLOOD[0], BLOOD[1], cols[0], cols[1]], big ? 340 : 170 + def.r * 2);
+        addSplat(x, y + 4, def.r * (big ? 2.2 : 1.4) * rand(0.9, 1.3), pick(BLOOD));
+      }
       if (isNear(x, y)) {
         const V = currentView();
         Sfx.play('kill', 1 + Math.min(V ? V.combo : 0, 50) * 0.012);
@@ -1625,9 +2056,28 @@ function handleEvent(e) {
     case 'a': FX.arcs.push({ pts: e.slice(1), life: 0.22, max: 0.22 }); if (isNear(e[1], e[2])) Sfx.play('zap'); break;
     case 'w': {
       FX.waves.push({ x: e[1], y: e[2], r: e[3], c: e[4] || 0, life: 0.45, max: 0.45 });
-      if (isNear(e[1], e[2])) Sfx.play(e[4] === 2 ? 'heal' : 'wave');
+      if (e[4] === 5) burst(e[1], e[2], ['#bfeaff', '#ffffff', '#7ac8ff'], 24, e[3] * 1.4, 3.5, 0);
+      if (isNear(e[1], e[2])) Sfx.play(e[4] === 2 ? 'heal' : e[4] === 5 ? 'freeze' : 'wave');
       break;
     }
+    case 'x': { // Explosion
+      const x = e[1], y = e[2], r = e[3];
+      FX.booms.push({ x, y, r, life: 0.4, max: 0.4 });
+      if (FX.booms.length > 60) FX.booms.shift();
+      burst(x, y, ['#ffd84a', '#ff8a2a', '#ff4a1a', '#ffffff'], Math.min(30, 8 + r / 6), r * 3, 4.5, 0);
+      burst(x, y, ['#3a3430', '#5a524a', '#2a2420'], 8, r * 1.4, 6, -60);
+      addSplat(x, y, r * 0.55, '#1e1a16');
+      if (isNear(x, y)) { Sfx.play('boom', 0.8 + Math.random() * 0.5); shake(Math.min(9, r / 18)); }
+      break;
+    }
+    case 'W': if (isNear(e[1], e[2])) { Sfx.play('bite'); for (let i = 0; i < 4; i++) addPart(e[1], e[2], rand(-120, 120), rand(-160, -20), 0.4, 3, pick(BLOOD), 600, 0.95); } break;
+    case 'E': {
+      addText(e[1], e[2] - 20, '+HP 🍖', '#9fffb0', 18);
+      burst(e[1], e[2], ['#9fffb0', '#ffffff'], 12, 140, 3);
+      if (e[3] === Net.myNum) Sfx.play('eat');
+      break;
+    }
+    case 'C': Sfx.play('charge'); break;
     case 'h': { // Spieler getroffen
       const p = findPlayerView(e[1]);
       if (p) { p.flash = 0.15; addText(p.x, p.y - 34, '-' + e[2], '#ff5a4a', 18); }
@@ -1645,7 +2095,10 @@ function handleEvent(e) {
     case 'b': {
       const b = BANNERS[e[1]];
       if (b) banner(b[0], b[1], b[2]);
-      if (e[1] === 1 || e[1] === 5) Sfx.play('boss'); else if (e[1] === 0) Sfx.play('elite'); else if (e[1] === 4) Sfx.play('win');
+      if (e[1] === 1 || e[1] === 5 || e[1] === 7) Sfx.play('boss');
+      else if (e[1] === 0 || e[1] === 8 || e[1] === 6) Sfx.play('elite');
+      else if (e[1] === 4) Sfx.play('win');
+      else if (e[1] >= 9) { Sfx.play('streak'); FX.levelFlash = 0.6; }
       break;
     }
     case 'r': { // wiederbelebt
@@ -1698,7 +2151,21 @@ function updateFX(dt) {
     t.life -= dt; t.y += t.vy * dt; t.vy *= Math.pow(0.05, dt);
     if (t.life <= 0) FX.texts.splice(i, 1);
   }
-  for (const list of [FX.arcs, FX.waves, FX.bolts, FX.splats]) {
+  // Fleischbrocken: Bogenflug mit Schwerkraft, kurz hüpfen, liegen bleiben
+  for (let i = FX.gibs.length - 1; i >= 0; i--) {
+    const g = FX.gibs[i];
+    g.life -= dt;
+    if (g.life <= 0) { FX.gibs.splice(i, 1); continue; }
+    if (g.z > 0 || g.vz > 0) {
+      g.vz -= 1100 * dt; g.z += g.vz * dt; g.x += g.vx * dt; g.y += g.vy * dt;
+      if (g.z <= 0) {
+        g.z = 0;
+        if (!g.bled) { g.bled = true; if (Math.random() < 0.35) addSplat(g.x, g.y, rand(4, 9), pick(BLOOD)); }
+        if (g.vz < -90) { g.vz = -g.vz * 0.3; g.vx *= 0.5; g.vy *= 0.5; } else { g.vz = 0; g.vx = 0; g.vy = 0; }
+      }
+    }
+  }
+  for (const list of [FX.arcs, FX.waves, FX.bolts, FX.splats, FX.booms]) {
     for (let i = list.length - 1; i >= 0; i--) { list[i].life -= dt; if (list[i].life <= 0) list.splice(i, 1); }
   }
   FX.shake *= Math.exp(-dt * 9); if (FX.shake < 0.2) FX.shake = 0;
@@ -1963,13 +2430,20 @@ function buildCommon() {
   for (const p of G.players) {
     pl.push([p.num, r1(p.x), r1(p.y), Math.ceil(p.hp), p.maxHp, p.down ? 1 : 0, r1(p.rev * 100), r1(p.spd),
       p.weapons.orbit, p.weapons.chain, p.weapons.shock, p.weapons.thorn, p.weapons.axe,
-      p.invuln > 0 ? 1 : 0, r1(p.abilCdMax * 10), p.kills]);
+      p.invuln > 0 ? 1 : 0, r1(p.abilCdMax * 10), p.kills, p.pass.multi, p.pass.area,
+      p.weapons.fire, p.weapons.boom, p.weapons.meteor, p.weapons.wolf, p.weapons.frost]);
   }
   const st = [];
   for (const s of G.stomps) st.push(r1(s.x), r1(s.y), s.r, r1(s.t * 100), r1(s.max * 100));
+  const ri = [];
+  for (const g of G.rings) ri.push(r1(g.x), r1(g.y), r1(g.r), r1(g.g1 * 100), r1(g.g2 * 100));
+  const li = [];
+  for (const l of G.lines) li.push(r1(l.x1), r1(l.y1), r1(l.x2), r1(l.y2), r1(l.w), r1(l.t * 100), r1(l.max * 100));
+  const me = [];
+  for (const m of G.meteors) me.push(r1(m.x), r1(m.y), r1(m.r), r1(m.t * 100), r1(m.max * 100));
   const b = G.boss && !G.boss.dead ? [Math.ceil(G.boss.hp), Math.ceil(G.boss.maxHp), G.boss.phase] : 0;
   return { t: 's', tm: Math.round(G.time * 100) / 100, lv: G.level, xp: Math.floor(G.teamXP), xn: G.xpNeed,
-    k: G.kills, g: G.goldRun, c: G.combo, wc: G.warcry, b, p: pl, st, e: G.events, pz: G.paused || '' };
+    k: G.kills, g: G.goldRun, c: G.combo, wc: G.warcry, b, p: pl, st, ri, li, me, e: G.events, pz: G.paused || '' };
 }
 /** Pro Client: nur Objekte in dessen Sichtbereich (spart Bandbreite) */
 function buildSnapshot(common, v) {
@@ -1979,13 +2453,17 @@ function buildSnapshot(common, v) {
   for (const t of G.trolls) {
     if (t.dead || (!t.def.boss && !inV(t.x, t.y))) continue;
     tr.push(t.id, t.ti, r1(t.x), r1(t.y), Math.max(0, Math.ceil(t.hp / t.maxHp * 100)),
-      (t.flash > 0 ? 1 : 0) | (t.slowT > 0 ? 2 : 0) | (t.stunT > 0 ? 4 : 0) | (t.spawnT > 0 ? 8 : 0));
+      (t.flash > 0 ? 1 : 0) | (t.slowT > 0 ? 2 : 0) | (t.stunT > 0 ? 4 : 0) | (t.spawnT > 0 ? 8 : 0) |
+      (t.frozenT > 0 ? 16 : 0) | (t.fuse > 0 ? 32 : 0) | (t.leapT > 0 ? 64 : 0) | (t.prepT > 0 ? 128 : 0));
   }
+  const fi = []; for (const f of G.fires) if (inV(f.x, f.y)) fi.push(r1(f.x), r1(f.y), r1(f.r), r1(f.life * 10), r1(f.max * 10));
+  const pe = []; for (const p of G.players) for (const w of p.pets) if (inV(w.x, w.y)) pe.push(r1(w.x), r1(w.y), w.face);
+  const mt = []; for (const g of G.meats) if (inV(g.x, g.y)) mt.push(r1(g.x), r1(g.y));
   const ge = []; for (const g of G.gems) if (inV(g.x, g.y)) ge.push(r1(g.x), r1(g.y), g.v >= 15 ? 2 : g.v >= 4 ? 1 : 0);
   const go = []; for (const g of G.golds) if (inV(g.x, g.y)) go.push(r1(g.x), r1(g.y));
   const ro = []; for (const r of G.rocks) if (inV(r.x, r.y)) ro.push(r1(r.x), r1(r.y));
-  const ax = []; for (const a of G.axes) if (inV(a.x, a.y)) ax.push(r1(a.x), r1(a.y), r1((a.rot % TAU) * 10));
-  return Object.assign({}, common, { tr, ge, go, ro, ax });
+  const ax = []; for (const a of G.axes) if (inV(a.x, a.y)) ax.push(r1(a.x), r1(a.y), r1((a.rot % TAU) * 10), a.kind || 0);
+  return Object.assign({}, common, { tr, ge, go, ro, ax, fi, pe, mt });
 }
 /** Netzwerk-Takt (läuft in jedem festen Schritt) */
 function netTick(dt) {
@@ -2001,10 +2479,15 @@ function netTick(dt) {
         if (Net.sendAcc > NET_RATE) Net.sendAcc = 0;
         if (Net.conns.size) {
           const common = buildCommon();
+          Net.snapN = (Net.snapN || 0) + 1;
           for (const e of Net.conns.values()) {
+            // Relay: ~10 statt 15 Snapshots/s (schont den Broker); Ereignisse werden aufgehoben
+            if (e.conn.relay && Net.snapN % 3 === 0) { e.pend = (e.pend || []).concat(G.events).slice(-300); continue; }
             const v = playerByNum(e.num) || G.players[0];
             if (!v) continue;
-            try { if (e.conn.open) e.conn.send(buildSnapshot(common, v)); } catch (err) { /* ignorieren */ }
+            const snap = buildSnapshot(common, v);
+            if (e.pend && e.pend.length) { snap.e = e.pend.concat(snap.e); e.pend = null; }
+            try { if (e.conn.open) e.conn.send(snap); } catch (err) { /* ignorieren */ }
           }
         }
         G.events = []; G.evCount = {};
@@ -2156,8 +2639,8 @@ function makeViewPlayer(num, name, cls, idx, total, sx, sy) {
   const y = Number.isFinite(sy) ? sy : ARENA / 2 + Math.sin(ang) * off;
   return {
     num, name, cls: CLASSES[cls] ? cls : 'klinge', x, y, rx: x, ry: y, kvx: 0, kvy: 0, dashT: 0, dashVx: 0, dashVy: 0,
-    hp: 100, maxHp: 100, down: false, rev: 0, flash: 0, invuln: 0,
-    weapons: { orbit: 0, chain: 0, shock: 0, thorn: 0, axe: 0 },
+    hp: 100, maxHp: 100, down: false, rev: 0, flash: 0, invuln: 0, multiL: 0, areaL: 0,
+    weapons: Object.fromEntries(WEAPON_KEYS.map(k => [k, 0])),
     spd: 230, abilCdMax: CLASSES[cls] ? CLASSES[cls].cd : 5, abilCdLocal: 0, facing: 1, anim: 0, moving: false, kills: 0
   };
 }
@@ -2165,6 +2648,7 @@ function clientStart(list) {
   C = {
     time: 0, level: 1, teamXP: 0, xpNeed: 10, kills: 0, goldRun: 0, combo: 0, warcry: 0, boss: null,
     trollMap: new Map(), trolls: [], gems: [], golds: [], rocks: [], axes: [], stomps: [], players: [], lastSnap: 0, snapId: 0,
+    fires: [], pets: [], meats: [], rings: [], lines: [], meteors: [],
     paused: ''
   };
   list.forEach((a, i) => C.players.push(makeViewPlayer(a[0], a[1], a[2], i, list.length, a[3], a[4])));
@@ -2199,6 +2683,10 @@ function applySnapshot(s) {
     if (f & 1) t.flash = 0.09;
     t.slowT = (f & 2) ? 0.3 : 0;
     t.stunT = (f & 4) ? 0.3 : 0;
+    t.frozenT = (f & 16) ? 0.3 : 0;
+    t.fuse = (f & 32) ? 1 : 0;
+    t.leapT = (f & 64) ? 0.3 : 0;
+    t.prepT = (f & 128) ? 0.3 : 0;
     t.seen = sid;
   }
   for (const [id, t] of C.trollMap) if (t.seen !== sid) C.trollMap.delete(id);
@@ -2211,7 +2699,19 @@ function applySnapshot(s) {
   C.rocks = []; const ro = s.ro || [];
   for (let i = 0; i + 1 < ro.length; i += 2) C.rocks.push({ x: ro[i], y: ro[i + 1] });
   C.axes = []; const ax = s.ax || [];
-  for (let i = 0; i + 2 < ax.length; i += 3) C.axes.push({ x: ax[i], y: ax[i + 1], rot: ax[i + 2] / 10 });
+  for (let i = 0; i + 3 < ax.length; i += 4) C.axes.push({ x: ax[i], y: ax[i + 1], rot: ax[i + 2] / 10, kind: ax[i + 3] });
+  C.fires = []; const fi = s.fi || [];
+  for (let i = 0; i + 4 < fi.length; i += 5) C.fires.push({ x: fi[i], y: fi[i + 1], r: fi[i + 2], life: fi[i + 3] / 10, max: Math.max(0.1, fi[i + 4] / 10) });
+  C.pets = []; const pe = s.pe || [];
+  for (let i = 0; i + 2 < pe.length; i += 3) C.pets.push({ x: pe[i], y: pe[i + 1], face: pe[i + 2] });
+  C.meats = []; const mt = s.mt || [];
+  for (let i = 0; i + 1 < mt.length; i += 2) C.meats.push({ x: mt[i], y: mt[i + 1] });
+  C.rings = []; const ri = s.ri || [];
+  for (let i = 0; i + 4 < ri.length; i += 5) C.rings.push({ x: ri[i], y: ri[i + 1], r: ri[i + 2], g1: ri[i + 3] / 100, g2: ri[i + 4] / 100 });
+  C.lines = []; const li = s.li || [];
+  for (let i = 0; i + 6 < li.length; i += 7) C.lines.push({ x1: li[i], y1: li[i + 1], x2: li[i + 2], y2: li[i + 3], w: li[i + 4], t: li[i + 5] / 100, max: Math.max(0.01, li[i + 6] / 100) });
+  C.meteors = []; const me = s.me || [];
+  for (let i = 0; i + 4 < me.length; i += 5) C.meteors.push({ x: me[i], y: me[i + 1], r: me[i + 2], t: me[i + 3] / 100, max: Math.max(0.01, me[i + 4] / 100) });
   C.stomps = []; const st = s.st || [];
   for (let i = 0; i + 4 < st.length; i += 5) C.stomps.push({ x: st[i], y: st[i + 1], r: st[i + 2], t: st[i + 3] / 100, max: Math.max(0.01, st[i + 4] / 100) });
   // Spieler
@@ -2225,6 +2725,8 @@ function applySnapshot(s) {
     p.hp = e[3]; p.maxHp = e[4]; p.down = !!e[5]; p.rev = e[6] / 100; p.spd = e[7];
     p.weapons.orbit = e[8]; p.weapons.chain = e[9]; p.weapons.shock = e[10]; p.weapons.thorn = e[11]; p.weapons.axe = e[12];
     p.invuln = e[13] ? 0.2 : 0; p.abilCdMax = e[14] / 10; p.kills = e[15];
+    p.multiL = e[16] | 0; p.areaL = e[17] | 0;
+    p.weapons.fire = e[18] | 0; p.weapons.boom = e[19] | 0; p.weapons.meteor = e[20] | 0; p.weapons.wolf = e[21] | 0; p.weapons.frost = e[22] | 0;
     if (num === Net.myNum) {
       // eigene Position bleibt lokal – außer beim Umfallen (Host entscheidet, wo man liegt)
       if (p.down && !wasDown) { p.x = e[1]; p.y = e[2]; p.rx = p.x; p.ry = p.y; }
@@ -2281,6 +2783,7 @@ function resize() {
   // Sichtbarer Weltausschnitt bleibt auf Laptop und großem Bildschirm etwa gleich groß
   SCALE = clamp(Math.sqrt((W * H) / (1600 * 950)), 0.55, 2.2);
   PX = Math.max(3, Math.round(3.4 * SCALE));   // Laptop ≈ 3, Full-HD ≈ 4, 4K ≈ 7 Bildschirmpixel pro Art-Pixel
+  splatSprites = null;                         // Gore-Sprites für den neuen Maßstab neu backen
   lowCv.width = Math.max(1, Math.ceil(W / PX)); lowCv.height = Math.max(1, Math.ceil(H / PX));
   lightCv.width = lowCv.width; lightCv.height = lowCv.height;
   const LW = lowCv.width, LH = lowCv.height;
@@ -2406,6 +2909,36 @@ function updateMenuTrolls(dt) {
   }
 }
 
+/* --- Blutlachen-Sprites: einige unregelmäßige Formen je Farbe, in Art-Pixel-Größe gebacken --- */
+const SPLAT_COLORS = ['#7a0f0f', '#a01818', '#5a0a0a', '#8e1414', '#1e1a16'];
+const SPLAT_VARIANTS = 6;
+let splatSprites = null;
+function getSplatSprites() {
+  if (splatSprites) return splatSprites;
+  const ws = SCALE / PX, size = Math.max(4, Math.ceil(96 * ws)), rnd = mulberry32(77);
+  splatSprites = SPLAT_COLORS.map(col => {
+    const list = [];
+    for (let v = 0; v < SPLAT_VARIANTS; v++) {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const g = c.getContext('2d');
+      g.scale(size / 96, size / 96);
+      g.fillStyle = col;
+      g.beginPath(); g.ellipse(48, 48, 32, 16, 0, 0, TAU); g.fill();
+      for (let i = 0; i < 5; i++) {
+        const a = rnd() * TAU, d = rnd() * 24, br = 8 + rnd() * 14;
+        g.beginPath(); g.ellipse(48 + Math.cos(a) * d * 1.3, 48 + Math.sin(a) * d * 0.6, br, br * 0.55, 0, 0, TAU); g.fill();
+      }
+      for (let i = 0; i < 6; i++) { // Spritzer
+        const a = rnd() * TAU, d = 34 + rnd() * 10;
+        g.beginPath(); g.arc(48 + Math.cos(a) * d, 48 + Math.sin(a) * d * 0.5, 2 + rnd() * 3, 0, TAU); g.fill();
+      }
+      list.push(c);
+    }
+    return list;
+  });
+  return splatSprites;
+}
+
 /* --- Zeichen-Helfer (Radien immer positiv, damit arc/ellipse nie Fehler werfen) --- */
 function ell(x, y, rx, ry, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), 0, 0, TAU); ctx.fill(); }
 function circ(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, Math.max(0.1, r), 0, TAU); ctx.fill(); }
@@ -2501,23 +3034,18 @@ function drawClub(len, rad, wood, head, white) {
   ell(0, -len - rad * 0.2, rad, rad * 1.2, white ? '#fff' : head);
   circ(-rad * 0.45, -len - rad * 0.6, rad * 0.18, '#2a1a10'); circ(rad * 0.4, -len, rad * 0.18, '#2a1a10'); circ(rad * 0.1, -len - rad * 1.0, rad * 0.15, '#2a1a10');
 }
-function drawTroll(t, time) {
-  const d = t.def, r = d.r, ti = t.ti, white = t.flash > 0;
+/** Zeichnet den Trollkörper (ctx steht im Mittelpunkt, Blickrichtung bereits gespiegelt).
+    Wird nur zum Erzeugen der Sprites benutzt – im Spiel werden fertige Bilder kopiert. */
+function paintTrollBody(ti, d, white, walk) {
+  const r = d.r;
   const skin = white ? '#fff' : d.skin, dark = white ? '#eee' : d.skin2;
-  const walk = Math.sin(t.anim * 1.6), bob = Math.abs(walk) * r * 0.08;
-  ctx.save();
-  ctx.translate(t.x, t.y);
-  if (t.spawnT > 0) ctx.globalAlpha = clamp(1 - t.spawnT / 0.35, 0.05, 1);
-  ell(0, r * 0.85, r * 1.05, r * 0.38, 'rgba(0,0,0,0.35)');
-  if (d.elite || d.boss) {
-    ctx.strokeStyle = 'rgba(255,' + (d.boss ? 60 : 130) + ',40,' + (0.45 + 0.25 * Math.sin(time * 6)) + ')';
-    ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(0, r * 0.85, r * 1.25, r * 0.48, 0, 0, TAU); ctx.stroke();
-  }
-  ctx.scale(t.face < 0 ? -1 : 1, 1);
+  const bob = Math.abs(walk) * r * 0.08;
   ctx.translate(0, -bob);
-  // Beine
-  ell(-r * 0.4, r * 0.65 + walk * r * 0.12, r * 0.28, r * 0.2, dark);
-  ell(r * 0.4, r * 0.65 - walk * r * 0.12, r * 0.28, r * 0.2, dark);
+  // Beine (Geister schweben)
+  if (!d.ghost) {
+    ell(-r * 0.4, r * 0.65 + walk * r * 0.12, r * 0.28, r * 0.2, dark);
+    ell(r * 0.4, r * 0.65 - walk * r * 0.12, r * 0.28, r * 0.2, dark);
+  }
   switch (ti) {
     case 0: { // Wichtel-Troll: klein, großer Kopf, rotes Haarbüschel
       ell(0, 0, r * 0.75, r * 0.7, skin);
@@ -2532,7 +3060,7 @@ function drawTroll(t, time) {
       ell(r * 0.15, r * 0.15, r * 0.6, r * 0.5, white ? '#fff' : '#8fb062');
       circ(-r * 0.85, r * 0.1, r * 0.26, dark);
       trollFace(r * 0.2, -r * 0.78, r * 0.44, skin, dark, white, '#ffb03a', 0.6);
-      ctx.save(); ctx.translate(r * 0.8, -r * 0.05); ctx.rotate(-0.4 + Math.sin(t.anim * 1.6) * 0.35);
+      ctx.save(); ctx.translate(r * 0.8, -r * 0.05); ctx.rotate(-0.4 + walk * 0.35);
       drawClub(r * 1.05, r * 0.3, '#6b4423', '#7d5230', white);
       ctx.restore();
       circ(r * 0.8, -r * 0.05, r * 0.22, dark);
@@ -2546,7 +3074,7 @@ function drawTroll(t, time) {
       trollFace(hx, hy, hr, skin, dark, white, '#ffe14a', 0.25);
       circ(hx + hr * 0.45, hy + hr * 0.42, hr * 0.32, white ? '#fff' : '#3a1a12');
       circ(hx + hr * 0.45, hy + hr * 0.48, hr * 0.15, white ? '#fff' : '#b44a3a');
-      circ(hx - hr * 0.05, hy + hr * 0.32, hr * 0.24, skin); // Pausbacke
+      circ(hx - hr * 0.05, hy + hr * 0.32, hr * 0.24, skin);
       break;
     }
     case 3: { // Moostroll: rund, Mooskissen, Pilz auf dem Kopf
@@ -2584,34 +3112,149 @@ function drawTroll(t, time) {
       const hx = r * 0.15, hy = -r * 0.8, hr = r * 0.42;
       trollFace(hx, hy, hr, skin, dark, white, '#ff3a2a', 0.75);
       tri(hx - hr * 0.25, hy + hr * 0.6, hx + hr * 0.85, hy + hr * 0.6, hx + hr * 0.3, hy + hr * 1.4, white ? '#fff' : '#4f7d3c');
-      // Krone
       const cy = hy - hr * 0.72, cw = hr * 0.85;
       ctx.fillStyle = white ? '#fff' : '#f4c35a';
       ctx.beginPath(); ctx.moveTo(hx - cw, cy + hr * 0.2);
       for (let i = 0; i <= 4; i++) ctx.lineTo(hx - cw + i * cw / 2, cy - (i % 2 === 0 ? hr * 0.6 : hr * 0.15));
       ctx.lineTo(hx + cw, cy + hr * 0.2); ctx.closePath(); ctx.fill();
       for (let i = 0; i <= 4; i += 2) circ(hx - cw + i * cw / 2, cy - hr * 0.6, hr * 0.09, '#e23a3a');
-      ctx.save(); ctx.translate(r * 0.85, -r * 0.1); ctx.rotate(-0.3 + Math.sin(t.anim * 1.6) * 0.25);
+      ctx.save(); ctx.translate(r * 0.85, -r * 0.1); ctx.rotate(-0.3 + walk * 0.25);
       drawClub(r * 1.0, r * 0.32, '#4a3a2a', '#7a7d82', white);
       ctx.restore();
       circ(r * 0.85, -r * 0.1, r * 0.2, dark);
       break;
     }
+    case 6: { // Sprengtroll: trägt ein Pulverfass mit Lunte auf dem Rücken
+      circ(-r * 0.55, -r * 0.35, r * 0.62, white ? '#fff' : '#5a3a22');            // Fass
+      ctx.fillStyle = white ? '#fff' : '#2a1a10'; ctx.fillRect(-r * 1.15, -r * 0.5, r * 1.2, r * 0.12); ctx.fillRect(-r * 1.15, -r * 0.2, r * 1.2, r * 0.12);
+      ctx.strokeStyle = '#3a2a1a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-r * 0.55, -r * 0.95); ctx.quadraticCurveTo(-r * 0.3, -r * 1.4, -r * 0.6, -r * 1.55); ctx.stroke();
+      circ(-r * 0.6, -r * 1.55, r * 0.16, '#ffd84a'); circ(-r * 0.6, -r * 1.55, r * 0.08, '#ffffff');
+      ell(0, 0, r * 0.75, r * 0.68, skin);
+      trollFace(r * 0.25, -r * 0.6, r * 0.52, skin, dark, white, '#ff6a2a', 0.3);
+      break;
+    }
+    case 7: { // Panzertroll: Eisenplatten, Helm, Schild
+      ell(0, 0, r * 0.95, r * 0.85, skin);
+      ctx.fillStyle = white ? '#fff' : '#8a9098';
+      ctx.fillRect(-r * 0.7, -r * 0.45, r * 1.4, r * 0.75);
+      ctx.fillStyle = white ? '#fff' : '#6a7078';
+      for (let i = 0; i < 3; i++) ctx.fillRect(-r * 0.7, -r * 0.45 + i * r * 0.27, r * 1.4, r * 0.06);
+      for (let i = 0; i < 4; i++) circ(-r * 0.55 + i * r * 0.37, -r * 0.35, r * 0.05, '#c9ccd2');
+      trollFace(r * 0.2, -r * 0.8, r * 0.42, skin, dark, white, '#ffb03a', 0.55);
+      ctx.fillStyle = white ? '#fff' : '#7a8088';
+      ctx.beginPath(); ctx.arc(r * 0.2, -r * 0.88, r * 0.46, Math.PI, 0); ctx.fill();
+      tri(r * 0.2, -r * 1.34, r * 0.1, -r * 1.6, r * 0.3, -r * 1.34, white ? '#fff' : '#c9ccd2');
+      // Schild vorne
+      ell(r * 0.85, r * 0.1, r * 0.32, r * 0.55, white ? '#fff' : '#5a6068');
+      ell(r * 0.85, r * 0.1, r * 0.2, r * 0.4, white ? '#fff' : '#8a9098');
+      break;
+    }
+    case 8: { // Hüpftroll: dürr, lange Sprungbeine, große Füße
+      ell(-r * 0.45, r * 0.85, r * 0.42, r * 0.16, dark); ell(r * 0.45, r * 0.85, r * 0.42, r * 0.16, dark);
+      ctx.strokeStyle = dark; ctx.lineWidth = Math.max(2, r * 0.2);
+      ctx.beginPath(); ctx.moveTo(-r * 0.3, r * 0.2); ctx.lineTo(-r * 0.6, r * 0.5); ctx.lineTo(-r * 0.45, r * 0.8);
+      ctx.moveTo(r * 0.3, r * 0.2); ctx.lineTo(r * 0.6, r * 0.5); ctx.lineTo(r * 0.45, r * 0.8); ctx.stroke();
+      ell(0, -r * 0.05, r * 0.55, r * 0.6, skin);
+      trollFace(r * 0.2, -r * 0.75, r * 0.55, skin, dark, white, '#c8ff3a', 0.3);
+      tri(-r * 0.2, -r * 1.2, -r * 0.55, -r * 1.75, r * 0.05, -r * 1.25, white ? '#fff' : '#2a4e40');
+      break;
+    }
+    case 9: { // Schamanentroll: Robe, Knochenmaske, Federn, Stab mit Leuchtkugel
+      ctx.fillStyle = white ? '#fff' : '#5a3a2a';
+      ctx.beginPath(); ctx.moveTo(-r * 0.6, -r * 0.3); ctx.lineTo(r * 0.6, -r * 0.3); ctx.lineTo(r * 0.85, r * 0.75); ctx.lineTo(-r * 0.85, r * 0.75); ctx.closePath(); ctx.fill();
+      trollFace(r * 0.15, -r * 0.72, r * 0.5, skin, dark, white, '#7fff8a', 0.35);
+      ell(r * 0.35, -r * 0.85, r * 0.42, r * 0.3, white ? '#fff' : '#e8e0c8');           // Schädelmaske
+      circ(r * 0.22, -r * 0.88, r * 0.08, '#1a1a1a'); circ(r * 0.5, -r * 0.88, r * 0.08, '#1a1a1a');
+      for (let i = 0; i < 3; i++) tri(-r * 0.2 + i * r * 0.25, -r * 1.15, -r * 0.1 + i * r * 0.25, -r * 1.75, r * 0.02 + i * r * 0.25, -r * 1.15, ['#d04a3a', '#3a8ad0', '#e8c03a'][i]);
+      ctx.fillStyle = '#6b4a2a'; ctx.fillRect(r * 0.85, -r * 1.3, r * 0.14, r * 2.1);
+      circ(r * 0.92, -r * 1.42, r * 0.26, '#3aff6a'); circ(r * 0.92, -r * 1.42, r * 0.12, '#e8ffe8');
+      break;
+    }
+    case 10: { // Geisttroll: blass, wabernder Schweif statt Beinen
+      ctx.fillStyle = skin;
+      ctx.beginPath(); ctx.moveTo(-r * 0.7, -r * 0.1);
+      for (let i = 0; i <= 4; i++) ctx.lineTo(-r * 0.7 + i * r * 0.35, r * (0.7 + (i % 2 ? 0.35 : 0) + walk * 0.1));
+      ctx.lineTo(r * 0.7, -r * 0.1); ctx.closePath(); ctx.fill();
+      ell(0, -r * 0.1, r * 0.7, r * 0.6, skin);
+      trollFace(r * 0.15, -r * 0.7, r * 0.55, skin, dark, white, '#ffffff', 0.3);
+      break;
+    }
   }
-  ctx.restore();
-  // Statusanzeigen (ungespiegelt)
-  if (t.slowT > 0) {
+}
+/* Sprite-Atlas: pro Typ 4 Laufbilder × 2 Richtungen × (normal / Treffer-Blitz), direkt in Art-Pixel-Größe
+   vorgerendert (inkl. Schatten) und in EINE Leinwand gepackt → über 1000 Trolle pro Frame bleiben flüssig. */
+const TROLL_SPR = new Map();
+const ATLAS_SIZE = 1024;
+let sprWs = 0, atlas = null, atlasX = 0, atlasY = 0, atlasRow = 0;
+function resetTrollSprites() {
+  TROLL_SPR.clear();
+  atlas = document.createElement('canvas'); atlas.width = atlas.height = ATLAS_SIZE;
+  atlasX = 0; atlasY = 0; atlasRow = 0;
+}
+function trollSprite(ti, frame, face, white) {
+  const ws = SCALE / PX;
+  if (ws !== sprWs || !atlas) { sprWs = ws; resetTrollSprites(); } // Fenstergröße geändert → neu backen
+  const key = ((ti * 4 + frame) * 2 + (face < 0 ? 1 : 0)) * 2 + (white ? 1 : 0);
+  let s = TROLL_SPR.get(key);
+  if (s) return s;
+  const d = TT[TYPE_KEYS[ti]] || TT.wichtel, r = d.r;
+  const w = Math.ceil(r * 4.6 * ws) + 2, h = Math.ceil(r * 4.8 * ws) + 2, ox = Math.round(w / 2), oy = Math.ceil(r * 2.9 * ws) + 1;
+  // freien Platz im Atlas suchen (Regal-Packen)
+  if (atlasX + w > ATLAS_SIZE) { atlasX = 0; atlasY += atlasRow; atlasRow = 0; }
+  let c = atlas, sx = atlasX, sy = atlasY;
+  if (atlasY + h > ATLAS_SIZE) { c = document.createElement('canvas'); c.width = w; c.height = h; sx = 0; sy = 0; } // Atlas voll
+  else { atlasX += w; atlasRow = Math.max(atlasRow, h); }
+  const g = c.getContext('2d');
+  g.save();
+  g.beginPath(); g.rect(sx, sy, w, h); g.clip();
+  g.translate(sx + ox, sy + oy);
+  g.scale(ws, ws);
+  if (!d.ghost) { g.fillStyle = 'rgba(0,0,0,0.35)'; g.beginPath(); g.ellipse(0, r * 0.85, r * 1.05, r * 0.38, 0, 0, TAU); g.fill(); }
+  g.scale(face < 0 ? -1 : 1, 1);
+  const saved = ctx;
+  ctx = g;
+  try { paintTrollBody(ti, d, white, Math.sin(frame * TAU / 4 + TAU / 8)); } finally { ctx = saved; g.restore(); }
+  s = { c, sx, sy, w, h, ox, oy, ws };
+  TROLL_SPR.set(key, s);
+  return s;
+}
+function drawTroll(t, time) {
+  const d = t.def, r = d.r, ti = t.ti;
+  // Hüpftroll in der Luft: zusätzlicher Bodenschatten, Körper hebt ab
+  const lift = t.leapT > 0 ? r * 1.6 : t.prepT > 0 ? -r * 0.15 : 0;
+  if (lift > 0) ell(t.x, t.y + r * 0.85, r * 0.75, r * 0.27, 'rgba(0,0,0,0.3)');
+  if (d.elite || d.boss) {
+    ctx.strokeStyle = 'rgba(255,' + (d.boss ? 60 : 130) + ',40,' + (0.45 + 0.25 * Math.sin(time * 6)) + ')';
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(t.x, t.y + r * 0.85, r * 1.25, r * 0.48, 0, 0, TAU); ctx.stroke();
+  }
+  let alpha = d.ghost ? 0.6 : 1;
+  if (t.spawnT > 0) alpha *= clamp(1 - t.spawnT / 0.35, 0.05, 1);
+  ctx.globalAlpha = alpha;
+  const frame = ((Math.floor(t.anim * 1.6 / (TAU / 4)) % 4) + 4) % 4;
+  const s = trollSprite(ti, frame, t.face, t.flash > 0);
+  ctx.drawImage(s.c, s.sx, s.sy, s.w, s.h, t.x - s.ox / s.ws, t.y - s.oy / s.ws - lift, s.w / s.ws, s.h / s.ws);
+  ctx.globalAlpha = 1;
+  // Statusanzeigen
+  if (t.frozenT > 0) {
+    ell(t.x, t.y - r * 0.15 - lift, r * 0.95, r * 1.0, 'rgba(140,210,255,0.45)');
+    ctx.strokeStyle = 'rgba(220,245,255,0.9)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(t.x, t.y - r * 0.15 - lift, r * 0.95, r * 1.0, 0, 0, TAU); ctx.stroke();
+  } else if (t.slowT > 0) {
     ctx.strokeStyle = 'rgba(120,220,90,0.7)'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.ellipse(t.x, t.y + r * 0.8, r * 0.9, r * 0.32, 0, 0, TAU); ctx.stroke();
   }
-  if (t.stunT > 0) {
+  if (t.fuse > 0) {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 30);
+    circ(t.x, t.y - r * 0.2, r * (1.1 + pulse * 0.4), 'rgba(255,80,30,' + (0.25 + pulse * 0.3) + ')');
+  }
+  if (t.stunT > 0 && t.frozenT <= 0) {
     for (let i = 0; i < 3; i++) {
       const a = time * 6 + i * TAU / 3;
       circ(t.x + Math.cos(a) * r * 0.7, t.y - r * 1.5 + Math.sin(a) * r * 0.2, Math.max(2, r * 0.1), '#ffe45a');
     }
   }
   if (ti !== 0 && !d.boss && t.hp < t.maxHp) {
-    const w = Math.max(24, r * 1.6), f = clamp(t.hp / t.maxHp, 0, 1), y = t.y - r * 1.55 - (ti === 1 ? r * 0.4 : 0);
+    const w = Math.max(24, r * 1.6), f = clamp(t.hp / t.maxHp, 0, 1), y = t.y - r * 1.6 - lift - (ti === 1 ? r * 0.4 : 0);
     ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(t.x - w / 2 - 1, y - 1, w + 2, 6);
     ctx.fillStyle = d.elite ? '#ff9a3a' : '#e25a4a'; ctx.fillRect(t.x - w / 2, y, w * f, 4);
   }
@@ -2676,8 +3319,78 @@ function drawPlayer(p, time) {
   }
   ctx.restore();
 }
+/* Stufen für Vielfalt/Fläche: Host kennt p.pass, Clients bekommen multiL/areaL */
+const pMulti = p => (p.pass ? p.pass.multi : p.multiL || 0);
+const pArea = p => (p.pass ? p.pass.area : p.areaL || 0);
+function drawFire(f, time) {
+  const a = clamp(f.life / f.max, 0, 1), fl = 0.85 + 0.15 * Math.sin(time * 18 + f.x);
+  circ(f.x, f.y, f.r * fl, 'rgba(255,90,20,' + 0.22 * a + ')');
+  circ(f.x, f.y, f.r * 0.6 * fl, 'rgba(255,170,40,' + 0.3 * a + ')');
+  circ(f.x + Math.sin(time * 9 + f.y) * f.r * 0.2, f.y - f.r * 0.15, f.r * 0.25, 'rgba(255,240,150,' + 0.5 * a + ')');
+}
+function drawPet(w, time) {
+  const s = w.face < 0 ? -1 : 1, b = Math.abs(Math.sin(time * 12 + w.x * 0.1)) * 3;
+  ctx.drawImage(SPR.glow[0], w.x - 26, w.y - 26 - b, 52, 52);
+  ctx.save(); ctx.translate(w.x, w.y - b); ctx.scale(s, 1);
+  ctx.fillStyle = 'rgba(170,220,255,0.9)';
+  ctx.beginPath(); ctx.ellipse(-2, 0, 14, 7, 0, 0, TAU); ctx.fill();                    // Körper
+  ctx.beginPath(); ctx.ellipse(12, -5, 7, 5, -0.3, 0, TAU); ctx.fill();                 // Kopf
+  tri(9, -9, 12, -16, 14, -9, 'rgba(170,220,255,0.9)');                                   // Ohr
+  tri(-14, -2, -24, -8 + Math.sin(time * 14) * 3, -14, 3, 'rgba(170,220,255,0.7)');       // Schweif
+  circ(14, -6, 1.6, '#ffffff');
+  ctx.restore();
+}
+function drawMeteor(m, time) {
+  const prog = clamp(1 - m.t / m.max, 0, 1);
+  ctx.strokeStyle = 'rgba(255,140,40,' + (0.4 + prog * 0.5) + ')'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(m.x, m.y, Math.max(0.1, m.r), 0, TAU); ctx.stroke();
+  circ(m.x, m.y, m.r * prog, 'rgba(255,90,20,0.18)');
+  const fx = m.x + (1 - prog) * 260, fy = m.y - (1 - prog) * 520; // Meteor fällt schräg herab
+  ctx.drawImage(SPR.glow[3], fx - 40, fy - 40, 80, 80);
+  circ(fx, fy, 14, '#5a3a2a'); circ(fx - 3, fy - 3, 8, '#ff8a2a');
+}
+function drawRing(g) {
+  ctx.strokeStyle = 'rgba(255,90,60,0.9)'; ctx.lineWidth = 16;
+  const half = RING_GAP / 2;
+  // zwei Bögen zwischen den Lücken
+  const segs = [[g.g1 + half, g.g2 - half], [g.g2 + half, g.g1 + TAU - half]];
+  for (const [a0, a1] of segs) {
+    let e = a1; while (e < a0) e += TAU;
+    ctx.beginPath(); ctx.arc(g.x, g.y, Math.max(0.1, g.r), a0, e); ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(255,230,180,0.9)'; ctx.lineWidth = 4;
+  for (const [a0, a1] of segs) {
+    let e = a1; while (e < a0) e += TAU;
+    ctx.beginPath(); ctx.arc(g.x, g.y, Math.max(0.1, g.r), a0, e); ctx.stroke();
+  }
+}
+function drawChargeLine(l, time) {
+  const prog = clamp(1 - l.t / l.max, 0, 1), pulse = 0.5 + 0.5 * Math.sin(time * 25);
+  const ang = Math.atan2(l.y2 - l.y1, l.x2 - l.x1), len = Math.hypot(l.x2 - l.x1, l.y2 - l.y1);
+  ctx.save(); ctx.translate(l.x1, l.y1); ctx.rotate(ang);
+  ctx.fillStyle = 'rgba(255,40,20,' + (0.12 + 0.1 * pulse) + ')'; ctx.fillRect(0, -l.w / 2, len, l.w);
+  ctx.fillStyle = 'rgba(255,60,30,0.35)'; ctx.fillRect(0, -l.w / 2, len * prog, l.w);
+  ctx.strokeStyle = 'rgba(255,80,50,0.9)'; ctx.lineWidth = 3; ctx.strokeRect(0, -l.w / 2, len, l.w);
+  for (let i = 1; i < 6; i++) { const x = len * i / 6; tri(x - 20, -l.w * 0.3, x + 10, 0, x - 20, l.w * 0.3, 'rgba(255,200,80,0.7)'); }
+  ctx.restore();
+}
+function drawBoom(b) {
+  const f = 1 - b.life / b.max;
+  circ(b.x, b.y, b.r * (0.4 + 0.6 * f), 'rgba(255,200,80,' + (1 - f) * 0.55 + ')');
+  circ(b.x, b.y, b.r * (0.2 + 0.4 * f), 'rgba(255,255,220,' + (1 - f) * 0.7 + ')');
+  ctx.strokeStyle = 'rgba(255,120,40,' + (1 - f) + ')'; ctx.lineWidth = 6 * (1 - f) + 1;
+  ctx.beginPath(); ctx.arc(b.x, b.y, Math.max(0.1, b.r * (0.5 + 0.7 * f)), 0, TAU); ctx.stroke();
+}
+function drawMeat(g, time) {
+  const b = Math.sin(time * 4 + g.x) * 2;
+  ctx.drawImage(SPR.glow[1], g.x - 20, g.y - 20 + b, 40, 40);
+  ctx.save(); ctx.translate(g.x, g.y + b); ctx.rotate(-0.6);
+  ell(0, 0, 9, 6, '#b5502a'); ell(-2, -1, 5, 3, '#d8784a');
+  ctx.fillStyle = '#efe6cc'; ctx.fillRect(7, -1.5, 8, 3); circ(15, -2, 2.5, '#efe6cc'); circ(15, 2, 2.5, '#efe6cc');
+  ctx.restore();
+}
 function drawThorn(p, time) {
-  const R = thornRadius(p.weapons.thorn);
+  const R = thornRadius(p.weapons.thorn, pArea(p));
   ctx.fillStyle = 'rgba(70,170,60,0.13)';
   ctx.beginPath(); ctx.arc(p.rx, p.ry, R, 0, TAU); ctx.fill();
   ctx.strokeStyle = 'rgba(130,230,100,0.4)'; ctx.lineWidth = 2; ctx.stroke();
@@ -2696,7 +3409,7 @@ function drawThorn(p, time) {
 function drawOrbit(p, time) {
   const l = p.weapons.orbit;
   if (!l || p.down) return;
-  const o = orbitParams(l);
+  const o = orbitParams(l, pMulti(p), pArea(p));
   for (let i = 0; i < o.n; i++) {
     const a = time * o.speed + i * TAU / o.n;
     const bx = p.rx + Math.cos(a) * o.rad, by = p.ry + Math.sin(a) * o.rad;
@@ -2711,6 +3424,16 @@ function drawOrbit(p, time) {
   }
 }
 function drawAxe(a) {
+  if (a.kind === 1) { // Bumerang
+    ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.rot);
+    ctx.strokeStyle = '#c8862a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-14, 8); ctx.lineTo(0, -6); ctx.lineTo(14, 8); ctx.stroke();
+    ctx.strokeStyle = '#f4c35a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-14, 8); ctx.lineTo(0, -6); ctx.lineTo(14, 8); ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.restore();
+    return;
+  }
   ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(a.rot);
   ctx.fillStyle = '#6b4423'; ctx.fillRect(-2, -14, 4, 26);
   ctx.fillStyle = '#c9ced6';
@@ -2852,6 +3575,7 @@ function drawLighting(V, lox, loy) {
   if (V) {
     for (const p of V.players) hole(p.rx, p.ry, p.down ? 260 : 480, 0.95);
     for (const b of FX.bolts) hole(b.x, b.y, 260, b.life / b.max);
+    for (const b of FX.booms) hole(b.x, b.y, b.r * 2.2, b.life / b.max * 0.8);
   } else hole(cam.x, cam.y, 750, 0.9);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(lightCv, 0, 0);
@@ -2887,9 +3611,21 @@ function render(dt) {
   if (ax1 > ax0 && ay1 > ay0) { ctx.fillStyle = SPR.ground; ctx.fillRect(ax0, ay0, ax1 - ax0, ay1 - ay0); }
   ctx.strokeStyle = 'rgba(8,14,8,0.55)'; ctx.lineWidth = 40; ctx.strokeRect(-20, -20, ARENA + 40, ARENA + 40);
   for (const d of DECOR) if (d.x > vx0 && d.x < vx1 && d.y > vy0 && d.y < vy1) drawDecor(d);
+  // Blutlachen und Fleischbrocken (Gore)
+  const sp = getSplatSprites();
   for (const s of FX.splats) {
-    ctx.globalAlpha = clamp(s.life / 7, 0, 1) * 0.45;
-    ell(s.x, s.y + 4, s.r, s.r * 0.45, s.c);
+    if (s.x < vx0 || s.x > vx1 || s.y < vy0 || s.y > vy1) continue;
+    ctx.globalAlpha = clamp(s.life / 3, 0, 1) * 0.75;
+    const q = sp[s.ci % SPLAT_COLORS.length][s.v % SPLAT_VARIANTS], k = s.r / 32;
+    ctx.drawImage(q, s.x - 48 * k, s.y - 48 * k, 96 * k, 96 * k);
+  }
+  ctx.globalAlpha = 1;
+  for (const g of FX.gibs) {
+    if (g.x < vx0 || g.x > vx1 || g.y < vy0 || g.y > vy1) continue;
+    ctx.globalAlpha = clamp(g.life, 0, 1);
+    if (g.z > 1) { ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(g.x - g.size / 2, g.y - 1, g.size, 2); }
+    ctx.fillStyle = g.c;
+    ctx.fillRect(g.x - g.size / 2, g.y - g.z - g.size / 2, g.size, g.size * 0.8);
   }
   ctx.globalAlpha = 1;
   if (V) {
@@ -2919,8 +3655,15 @@ function render(dt) {
   // Leuchtende Ebene über der Dunkelheit
   setWorld();
   if (V) {
+    for (const f of V.fires) if (f.x > vx0 && f.x < vx1 && f.y > vy0 && f.y < vy1) drawFire(f, time);
     for (const p of V.players) drawDownRing(p, time);
     for (const s of V.stomps) drawStomp(s, time);
+    for (const l of V.lines) drawChargeLine(l, time);
+    for (const m of V.meteors) drawMeteor(m, time);
+    for (const g of V.rings) drawRing(g);
+    for (const g of V.meats) drawMeat(g, time);
+    if (Net.role === 'client') { for (const w of V.pets) drawPet(w, time); }
+    else for (const p of V.players) for (const w of p.pets) drawPet(w, time);
     for (const g of V.gems) if (g.x > vx0 && g.x < vx1 && g.y > vy0 && g.y < vy1) drawGem(g, time);
     for (const g of V.golds) drawSack(g.x, g.y, time);
     const ps = V.players;
@@ -2930,6 +3673,7 @@ function render(dt) {
     }
     for (const p of ps) drawOrbit(p, time);
   }
+  for (const b of FX.booms) drawBoom(b);
   for (const w of FX.waves) drawWave(w);
   for (const a of FX.arcs) drawArc(a);
   for (const b of FX.bolts) drawBolt(b);
@@ -3058,12 +3802,12 @@ function drawHUD(V, me, ox, oy, time) {
     rrect(hx + 2, hy + 2, (hw2 - 4) * f, 20, 6, g);
     text('❤ ' + Math.ceil(me.hp) + ' / ' + me.maxHp, hx + hw2 / 2, hy + 13, 14, '#fff');
     // Waffen mit Stufen
-    let wx = hx;
+    let wi = 0;
     for (const kk of WEAPON_KEYS) {
       const l = me.weapons[kk];
       if (!l) continue;
-      text(WEAPONS[kk].icon + l, wx, hy - 16, 15, '#fff', 'left');
-      wx += 46;
+      text(WEAPONS[kk].icon + l, hx + (wi % 5) * 48, hy - 16 - Math.floor(wi / 5) * 24, 15, '#fff', 'left');
+      wi++;
     }
     // Fähigkeit (Leertaste)
     const cx = hx + hw2 + 44, cy = hy + 4, R = 26;
@@ -3284,6 +4028,8 @@ function cardInfo(id, cur) {
   }
   if (k === 'p' && PASSIVES[v]) { const p = PASSIVES[v]; return { icon: p.icon, name: p.name, lv: 'Stufe ' + cur + ' → ' + (cur + 1), desc: p.desc }; }
   if (id === 'warcry') return { icon: '📯', name: 'Kriegsruf', rare: true, lv: 'Seltene Team-Karte · ' + cur + '/5', desc: '+10 % Schaden für das <b>ganze Team</b>!' };
+  if (id === 'vacuum') return { icon: '🧲', name: 'Trollmagnet', rare: true, lv: 'Seltene Karte · sofort', desc: 'Alle XP-Kristalle und Goldsäcke der <b>ganzen Karte</b> fliegen zu dir.' };
+  if (id === 'nuke') return { icon: '💥', name: 'Bombenhagel', rare: true, lv: 'Seltene Karte · sofort', desc: 'Jeder normale Troll im weiten Umkreis <b>explodiert</b> – Kettenreaktion!' };
   if (id === 'heal') return { icon: '🍖', name: 'Trollbraten', lv: 'Sofort', desc: 'Heilt 40 % deiner HP.' };
   return { icon: '💰', name: 'Goldfund', lv: 'Sofort', desc: '+2 Goldsäcke für das Team.' };
 }

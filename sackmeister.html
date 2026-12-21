@@ -502,7 +502,7 @@ const PASSIVES = {
   mag: { name: 'Magnet-Radius', icon: '🧲', desc: '+30 % Sammelradius für Kristalle und Goldsäcke.' },
   arm: { name: 'Rüstung',       icon: '🪖', desc: '-2 Schaden pro erlittenem Treffer.' },
   xp:  { name: 'XP-Bonus',      icon: '📘', desc: '+10 % XP aus deinen gesammelten Kristallen.' },
-  leech: { name: 'Lebensraub',  icon: '🩸', desc: 'Kills heilen dich ein wenig (max. ~1 HP/s pro Stufe, im Kampf halbiert).' },
+  leech: { name: 'Lebensraub',  icon: '🩸', desc: 'Kills heilen dich, aber nur bis zur halben HP-Leiste und nicht kurz nach einem Treffer.' },
   luck:  { name: 'Glück',       icon: '🍀', desc: '+5 % Krit-Chance und +20 % Krit-Schaden.' },
   multi: { name: 'Vielfalt',    icon: '✳️', desc: 'Mehr Klingen, Äxte, Sprünge, Meteore und Wölfe.' },
   area:  { name: 'Fläche',      icon: '⭕', desc: '+12 % Größe für Auren, Wellen und Explosionen.' },
@@ -938,8 +938,8 @@ function hostPlayerTick(p, dt) {
   if (p.iframes > 0) p.iframes -= dt;
   if (p.hurtT > 0) p.hurtT -= dt;
   if (p.bloodT > 0) p.bloodT -= dt;
-  // Lebensraub-Budget: höchstens (1 + 0,8 × Stufe) HP pro Sekunde
-  if (p.pass.leech) p.leechBudget = Math.min(1 + 0.8 * p.pass.leech, (p.leechBudget || 0) + dt * (1 + 0.8 * p.pass.leech));
+  // Lebensraub-Budget: höchstens (0,3 + 0,3 × Stufe) HP pro Sekunde
+  if (p.pass.leech) p.leechBudget = Math.min(0.3 + 0.3 * p.pass.leech, (p.leechBudget || 0) + dt * (0.3 + 0.3 * p.pass.leech));
   if (p.invuln > 0) p.invuln -= dt;
   if (p.abilCd > 0) p.abilCd -= dt;
   if (p.flash > 0) p.flash -= dt;
@@ -1727,11 +1727,13 @@ function killTroll(t, src) {
   } else {
     if (Math.random() < (t.afx0 ? d.gold * 2 + 0.12 : d.gold) * gm / (1 + G.time / 60 * 0.4))   // spät sterben viel mehr Trolle
       spawnGold(t.x, t.y);
-    if (Math.random() < 0.004) spawnMeat(t.x, t.y);
+    // Fleisch von normalen Trollen: höchstens alle 30 s, sonst heilen tausende Kills dauernd
+    if (G.time >= (G.meatAt || 0) && Math.random() < 0.004) { G.meatAt = G.time + 30 / Math.sqrt(nPlayers()); spawnMeat(t.x, t.y); }
   }
   // Lebensraub
-  if (src && src.pass && src.pass.leech && !src.down && !src.gone && src.leechBudget > 0) {
-    const h = Math.min(src.leechBudget, 0.2 * src.pass.leech);
+  if (src && src.pass && src.pass.leech && !src.down && !src.gone && src.leechBudget > 0 && !(src.hurtT > 1) && src.hp < src.maxHp * 0.5) {
+    // Notnagel statt Dauerheilung: nur bis 50 % HP und nicht in der ersten Sekunde nach einem Treffer
+    const h = Math.min(src.leechBudget, 0.2 * src.pass.leech, src.maxHp * 0.5 - src.hp);
     src.leechBudget -= h;
     healPlayer(src, h);
   }
@@ -2142,7 +2144,7 @@ function updatePickups(dt) {
   };
   step(G.gems, (g, p) => { addXP(g.v * p.xpMul); ev('g', p.num, g.v); });
   step(G.golds, (g) => { G.goldRun += g.v || 1; ev('G', r1(g.x), r1(g.y)); });
-  step(G.meats, (g, p) => { p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.3); ev('E', r1(g.x), r1(g.y), p.num); });
+  step(G.meats, (g, p) => { p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.2); ev('E', r1(g.x), r1(g.y), p.num); });
 }
 
 /* --- Level-ups & Upgrade-Karten --- */

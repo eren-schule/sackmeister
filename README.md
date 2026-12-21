@@ -8,25 +8,42 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 ## Ablauf
 
 - Alle 2 Minuten ein Miniboss: Trollhäuptling, Sumpfhexe, Steinriese, Blutjäger.
+- Ab Minute 3 Elite-Trolle mit Eigenschaften (schnell, explosiv, Schild, Regeneration, Vampir), ab Minute 6 deutlich stärkere Trolle.
 - Minute 10: der Endboss **Sackmeister** mit vier Phasen (Ansturm-Serien, Spiral-Salven, Bodenrisse, Sog, Schatten-Klone, Wut-Modus).
-- Seltene Einmal-Karten: Bombenhagel, Trollmagnet, Zeitstopp, Blutrausch, Goldregen, Blitzsturm, Himmelsfeuer, Schutzschild, Erdbeben.
+- **Evolutionen:** Waffe auf Stufe 5 + passende Passive = Superwaffe (steht auf der Karte).
+- **Karten:** Einmal-Perks, verfluchte Karten (starker Bonus, harter Nachteil), Karten bannen oder aufheben.
+- **Synergien:** Eis + Blitz zersplittert, Feuer + Dornen explodiert.
+- **Karte:** Wald, Sumpf, Schneeberg und Trollhöhle mit Truhen, Altären, Fässern, Fallen und einem Händler.
+- **Ereignisse:** Blutmond, Nebel, fliehender Goldtroll.
+- **Modi:** vier Schwierigkeitsgrade, Endlos und tägliche Challenge (für alle derselbe Seed).
+- **Langzeit:** 6 Klassen (2 zum Freischalten), Skins, Erfolge, Troll-Lexikon, Werkstatt.
 
 ## Steuerung
 
 | Taste | Aktion |
 |---|---|
 | WASD / Pfeiltasten | bewegen |
-| Leertaste | Klassen-Fähigkeit |
-| 1 / 2 / 3 oder Klick | Level-up-Karte wählen |
-| R | Karten neu würfeln |
-| Esc / P oder ⏸-Knopf | Pause (im Multiplayer für das ganze Team) |
+| Leertaste | Klassen-Fähigkeit (als Geist: Spuk) |
+| Q | Ultimate (lädt durch Kills) |
+| 1 / 2 / 3 / 4 oder Klick | Level-up-Karte wählen (4 = gehaltene Karte), beim Händler kaufen |
+| R / X / H | Karten neu würfeln / Karte bannen / Karte halten |
+| E | Altar benutzen |
+| 5–8 / G | Emotes / Marker setzen |
+| Esc / P oder Pause-Knopf | Pause (im Multiplayer für das ganze Team) |
 | M | Ton an/aus |
+
+Gamepad: linker Stick, A Fähigkeit, X/RT Ultimate, LB benutzen, Y neu würfeln, B/Start Pause.
 
 ## Multiplayer
 
 1. Einer klickt **Raum erstellen** und teilt den 5-Buchstaben-Code.
 2. Die anderen geben den Code ein und klicken **Beitreten**.
 3. Nur der Host kann starten.
+
+- **Verbindung weg?** Das Spiel verbindet automatisch neu. Der Host hebt den Charakter 3 Minuten auf (auch bei neuem Beitritt mit demselben Namen).
+- **Fesselstrahl:** Zwei Spieler nah beieinander verbindet ein Strahl, dessen Wirkung von den Waffen abhängt. Drei Spieler bilden ein Bannfeld. Zwei Ultimates kurz nacheinander am Strahl ergeben eine Fusion.
+- **Geister:** Gefallene Spieler spuken weiter, bremsen Trolle und schicken Kristalle ans Team.
+- Unter **Optionen** lässt sich eine FPS- und Ping-Anzeige einschalten.
 
 ## Speichern
 

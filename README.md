@@ -5,6 +5,12 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 
 **Spielen:** https://eren-schule.github.io/sackmeister/
 
+## Ablauf
+
+- Alle 2 Minuten ein Miniboss: Trollhäuptling, Sumpfhexe, Steinriese, Blutjäger.
+- Minute 10: der Endboss **Sackmeister** mit vier Phasen (Ansturm-Serien, Spiral-Salven, Bodenrisse, Sog, Schatten-Klone, Wut-Modus).
+- Seltene Einmal-Karten: Bombenhagel, Trollmagnet, Zeitstopp, Blutrausch, Goldregen, Blitzsturm, Himmelsfeuer, Schutzschild, Erdbeben.
+
 ## Steuerung
 
 | Taste | Aktion |

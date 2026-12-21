@@ -6,6 +6,8 @@
 <title>Sackmeister</title>
 <!-- PeerJS (feste Version) für Peer-to-Peer-Multiplayer über den öffentlichen PeerJS-Server -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<!-- MQTT.js (feste Version): Relay-Fallback über öffentliche Broker, wenn WebRTC zwischen zwei Netzen scheitert -->
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <!-- Pixel-Schriften (ohne Internet greift die Ersatzschrift) -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap">
@@ -1581,7 +1583,8 @@ function updateFX(dt) {
    ===================================================================== */
 const Net = {
   role: 'solo', peer: null, code: '', myNum: 0, conns: new Map(), hostConn: null, lobby: [],
-  nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: 0, started: false, joinTimer: null
+  nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: 0, started: false, joinTimer: null,
+  relays: [], ready: false, joined: false, via: '', attempt: 0
 };
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 function genCode() { let s = ''; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
@@ -1601,20 +1604,83 @@ const PEER_OPTS = {
 const HOST_TIMEOUT = 20000;     // Host trennt Clients ohne Lebenszeichen nach 20 s
 const CLIENT_TIMEOUT = 15000;   // Client gibt nach 15 s ohne Host-Daten auf
 
+/* --- Relay-Fallback über öffentliche MQTT-Broker (WebSocket) ---
+   Kostenlose TURN-Server sind unzuverlässig. Scheitert die direkte WebRTC-Verbindung
+   (Handy-Netz, Schul-WLAN, strenge Router), laufen die Nachrichten über einen Broker. */
+const RELAY_BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+const RELAY_BASE = 'sackmeister/v1/';
+function relayAvailable() { return typeof mqtt !== 'undefined'; }
+const relayTopicHost = code => RELAY_BASE + code + '/h';
+const relayTopicClient = (code, cid) => RELAY_BASE + code + '/c/' + cid;
+const randId = () => Math.random().toString(36).slice(2, 10);
+/** Verbindungsobjekt mit derselben Schnittstelle wie eine PeerJS-DataConnection */
+function makeVConn(key, sendFn, closeFn) {
+  const handlers = {};
+  const vc = {
+    peer: key, open: true, relay: true,
+    on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); return vc; },
+    emit(ev, arg) { for (const fn of handlers[ev] || []) { try { fn(arg); } catch (e) { console.error(e); } } },
+    send(msg) { if (vc.open) { try { sendFn(msg); } catch (e) { /* ignorieren */ } } },
+    close() { if (!vc.open) return; vc.open = false; try { if (closeFn) closeFn(); } catch (e) { /* egal */ } vc.emit('close'); }
+  };
+  return vc;
+}
+function endRelays() {
+  const list = Net.relays;
+  Net.relays = [];
+  for (const c of list) { try { c.end(true); } catch (e) { /* egal */ } }
+}
+/** Host: auf allen Relay-Brokern auf Beitritte lauschen */
+function hostStartRelay(code) {
+  if (!relayAvailable()) return;
+  RELAY_BROKERS.forEach((url, bi) => {
+    let client;
+    try { client = mqtt.connect(url, { clientId: 'smh_' + randId(), connectTimeout: 8000, reconnectPeriod: 3000, clean: true }); }
+    catch (e) { console.warn('Relay nicht erreichbar:', url, e); return; }
+    Net.relays.push(client);
+    const vconns = new Map();
+    client.on('connect', () => {
+      if (Net.role !== 'host' || Net.code !== code) return;
+      client.subscribe(relayTopicHost(code), err => { if (!err) hostRoomReady(); });
+    });
+    client.on('message', (topic, payload) => {
+      if (Net.role !== 'host' || Net.code !== code) return;
+      let m;
+      try { m = JSON.parse(payload.toString()); } catch (e) { return; }
+      if (!m || typeof m.f !== 'string' || !m.d || typeof m.d !== 'object') return;
+      const cid = m.f.slice(0, 16);
+      let vc = vconns.get(cid);
+      if (!vc) {
+        if (m.d.t !== 'hello') return;
+        vc = makeVConn('mq' + bi + ':' + cid,
+          msg => client.publish(relayTopicClient(code, cid), JSON.stringify(msg)),
+          () => vconns.delete(cid));
+        vconns.set(cid, vc);
+        hostOnConnection(vc);
+      }
+      vc.emit('data', m.d);
+    });
+    client.on('error', e => console.warn('Relay-Fehler (Host):', url, e && e.message));
+  });
+}
+
 /** Alle Verbindungen schließen und zurück in den Solo-Zustand */
 function netReset() {
-  const oldPeer = Net.peer, oldConns = Array.from(Net.conns.values()).map(e => e.conn), oldHost = Net.hostConn;
+  const oldPeer = Net.peer, oldConns = Array.from(Net.conns.values()).map(e => e.conn), oldHost = Net.hostConn, oldRelays = Net.relays;
   if (Net.role === 'host') broadcast({ t: 'bye' });
+  if (Net.role === 'client') netSendHost({ t: 'bye' });
   clearTimeout(Net.joinTimer);
   Object.assign(Net, {
     role: 'solo', peer: null, code: '', myNum: 0, conns: new Map(), hostConn: null, lobby: [],
-    nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: performance.now(), started: false, joinTimer: null
+    nextNum: 1, sendAcc: 0, posAcc: 0, pingAcc: 0, lastHostMsg: performance.now(), started: false, joinTimer: null,
+    relays: [], ready: false, joined: false, via: '', attempt: Net.attempt + 1   // laufende Verbindungsversuche ungültig machen
   });
   // kurz warten, damit 'bye' noch hinausgeht
   setTimeout(() => {
     for (const c of oldConns) { try { c.close(); } catch (e) { /* egal */ } }
     if (oldHost) { try { oldHost.close(); } catch (e) { /* egal */ } }
     if (oldPeer) { try { oldPeer.destroy(); } catch (e) { /* egal */ } }
+    for (const c of oldRelays) { try { c.end(true); } catch (e) { /* egal */ } }
   }, 250);
 }
 function broadcast(msg) {
@@ -1630,8 +1696,8 @@ function netSendHost(msg) {
 
 /* --- Host --- */
 function hostCreateRoom() {
-  if (!peerAvailable()) {
-    showMessage('Multiplayer nicht verfügbar', 'PeerJS konnte nicht geladen werden (keine Internetverbindung?). Solo funktioniert trotzdem.');
+  if (!peerAvailable() && !relayAvailable()) {
+    showMessage('Multiplayer nicht verfügbar', 'Die Netzwerk-Bibliotheken konnten nicht geladen werden (keine Internetverbindung?). Solo funktioniert trotzdem.');
     return;
   }
   netReset();
@@ -1640,32 +1706,47 @@ function hostCreateRoom() {
   mode = 'lobby';
   showScreen('lobby');
   el('lobbyCode').textContent = '…';
-  setLobbyStatus('Verbinde mit dem PeerJS-Server …');
+  setLobbyStatus('Erstelle Raum …');
   renderLobby();
-  tryOpenHostPeer(0);
+  hostOpenRoom(0);
+  const aid = Net.attempt;
+  setTimeout(() => {
+    if (Net.attempt === aid && Net.role === 'host' && !Net.ready) failToMenu('Verbindungsfehler', 'Weder PeerJS noch Relay-Server erreichbar. Bitte Internetverbindung prüfen.');
+  }, 15000);
 }
-function tryOpenHostPeer(attempt) {
+/** Raum öffnen: PeerJS (direkt) und Relay-Broker parallel, derselbe Code */
+function hostOpenRoom(attempt) {
   const code = genCode();
+  Net.code = code;
+  hostStartRelay(code);
+  if (!peerAvailable()) return;
   const peer = new Peer(PEER_PREFIX + code, PEER_OPTS);
   Net.peer = peer;
-  peer.on('open', () => {
-    if (Net.peer !== peer) return;
-    Net.code = code;
-    el('lobbyCode').textContent = code;
-    setLobbyStatus('Teile den Code mit deinen Freunden. Nur du als Host kannst starten.');
-    renderLobby();
-  });
+  peer.on('open', () => { if (Net.peer === peer) hostRoomReady(); });
   peer.on('connection', conn => { if (Net.peer === peer && Net.role === 'host') hostOnConnection(conn); });
   peer.on('error', err => {
     if (Net.peer !== peer) return;
-    if (err && err.type === 'unavailable-id' && attempt < 5) { try { peer.destroy(); } catch (e) { /* egal */ } tryOpenHostPeer(attempt + 1); return; }
-    console.warn('PeerJS-Fehler (Host):', err);
-    if (mode === 'lobby' && !Net.code) failToMenu('Verbindungsfehler', 'Der Raum konnte nicht erstellt werden (' + (err && err.type || err) + ').');
+    if (err && err.type === 'unavailable-id' && attempt < 5) {
+      // Code schon vergeben: alles mit neuem Code neu öffnen
+      try { peer.destroy(); } catch (e) { /* egal */ }
+      endRelays();
+      Net.ready = false;
+      hostOpenRoom(attempt + 1);
+      return;
+    }
+    console.warn('PeerJS-Fehler (Host):', err); // Relay läuft weiter
   });
   peer.on('disconnected', () => {
     // Verbindung zum Vermittlungsserver verloren – bestehende Spielverbindungen laufen weiter
     if (Net.peer === peer && !peer.destroyed) { try { peer.reconnect(); } catch (e) { /* egal */ } }
   });
+}
+function hostRoomReady() {
+  if (Net.role !== 'host' || mode !== 'lobby') return;
+  Net.ready = true;
+  el('lobbyCode').textContent = Net.code;
+  setLobbyStatus('Teile den Code mit deinen Freunden. Nur du als Host kannst starten.');
+  renderLobby();
 }
 function hostOnConnection(conn) {
   conn.on('data', d => hostOnData(conn, d));
@@ -1706,6 +1787,7 @@ function hostOnData(conn, d) {
     case 'abil': if (p && !p.down && p.abilCd <= 0.35 && G && !G.over) hostAbility(p); break;
     case 'pick': if (p && G && !G.over) applyCard(p, d.i | 0); break;
     case 'reroll': if (p && G && !G.over) hostReroll(p); break;
+    case 'bye': hostDropConn(conn, 'hat das Spiel verlassen.'); break;
   }
 }
 function hostDropConn(conn, why) {
@@ -1728,7 +1810,7 @@ function broadcastLobby() {
   renderLobby();
 }
 function hostStartGame() {
-  if (Net.role !== 'host' || !Net.code || Net.started) return;
+  if (Net.role !== 'host' || !Net.ready || Net.started) return;
   Net.started = true;
   const defs = Net.lobby.map(e => ({ num: e.num, name: e.name, cls: e.cls, shop: e.shop }));
   newRun(defs);
@@ -1791,7 +1873,7 @@ function netTick(dt) {
   } else if (Net.role === 'client') {
     Net.pingAcc += dt;
     if (Net.pingAcc >= 2) { Net.pingAcc = 0; if (mode !== 'game') netSendHost({ t: 'ping' }); }
-    if (Net.hostConn && Net.hostConn.open && (mode === 'lobby' || mode === 'game') && now - Net.lastHostMsg > CLIENT_TIMEOUT) hostLost();
+    if (Net.joined && Net.hostConn && Net.hostConn.open && (mode === 'lobby' || mode === 'game') && now - Net.lastHostMsg > CLIENT_TIMEOUT) hostLost();
   }
 }
 
@@ -1799,8 +1881,8 @@ function netTick(dt) {
 function clientJoin(code) {
   code = String(code || '').toUpperCase().replace(/[^A-Z]/g, '');
   if (code.length !== 5) { showMessage('Ungültiger Code', 'Der Raum-Code besteht aus 5 Buchstaben.'); return; }
-  if (!peerAvailable()) {
-    showMessage('Multiplayer nicht verfügbar', 'PeerJS konnte nicht geladen werden (keine Internetverbindung?). Solo funktioniert trotzdem.');
+  if (!peerAvailable() && !relayAvailable()) {
+    showMessage('Multiplayer nicht verfügbar', 'Die Netzwerk-Bibliotheken konnten nicht geladen werden (keine Internetverbindung?). Solo funktioniert trotzdem.');
     return;
   }
   netReset();
@@ -1808,32 +1890,91 @@ function clientJoin(code) {
   mode = 'lobby';
   showScreen('lobby');
   el('lobbyCode').textContent = code;
-  setLobbyStatus('Verbinde mit Raum ' + code + ' …');
   renderLobby();
+  const aid = Net.attempt;
+  if (peerAvailable()) clientTryPeer(code, aid); else clientTryRelay(code, aid, 0, false);
+}
+const helloMsg = () => ({ t: 'hello', name: save.name, cls: save.cls, shop: save.shop });
+
+/** Schritt 1: direkte WebRTC-Verbindung (schnellste Variante). Klappt sie nicht in 7 s → Relay. */
+function clientTryPeer(code, aid) {
+  setLobbyStatus('Verbinde direkt mit Raum ' + code + ' …');
+  let done = false, notFound = false;
   const peer = new Peer(PEER_OPTS);
   Net.peer = peer;
-  Net.joinTimer = setTimeout(() => {
-    if (Net.peer === peer && Net.role === 'client' && !(Net.hostConn && Net.hostConn.open)) failToMenu('Keine Verbindung', 'Der Raum „' + code + '“ konnte nicht erreicht werden. Ist der Host noch in der Lobby? In Schul- oder Firmennetzen blockiert die Firewall oft WebRTC – dann Handy-Hotspot probieren.');
-  }, 15000);
+  const fallback = why => {
+    if (done || Net.attempt !== aid || Net.role !== 'client') return;
+    done = true;
+    clearTimeout(timer);
+    console.warn('Direktverbindung fehlgeschlagen (' + why + ') – nutze Relay.');
+    Net.peer = null; Net.hostConn = null;
+    setTimeout(() => { try { peer.destroy(); } catch (e) { /* egal */ } }, 100);
+    clientTryRelay(code, aid, 0, notFound);
+  };
+  const timer = setTimeout(() => fallback('Zeitüberschreitung'), 7000);
   peer.on('open', () => {
-    if (Net.peer !== peer) return;
+    if (done || Net.peer !== peer) return;
     const conn = peer.connect(PEER_PREFIX + code, { reliable: true });
     Net.hostConn = conn;
     conn.on('open', () => {
-      if (Net.hostConn !== conn) return;
+      if (done || Net.hostConn !== conn) return;
+      done = true;
+      clearTimeout(timer);
+      Net.via = 'direkt';
       Net.lastHostMsg = performance.now();
-      conn.send({ t: 'hello', name: save.name, cls: save.cls, shop: save.shop });
+      conn.send(helloMsg());
     });
     conn.on('data', d => { if (Net.hostConn === conn) clientOnData(d); });
-    conn.on('close', () => { if (Net.hostConn === conn) hostLost(); });
-    conn.on('error', () => { if (Net.hostConn === conn) hostLost(); });
+    conn.on('close', () => { if (Net.hostConn === conn && done) hostLost(); });
+    conn.on('error', () => { if (!done) fallback('Kanalfehler'); else if (Net.hostConn === conn) hostLost(); });
   });
   peer.on('error', err => {
     if (Net.peer !== peer) return;
-    console.warn('PeerJS-Fehler (Client):', err);
-    if (err && err.type === 'peer-unavailable') failToMenu('Raum nicht gefunden', 'Es gibt keinen offenen Raum mit dem Code „' + code + '“.');
-    else if (mode === 'lobby' && !(Net.hostConn && Net.hostConn.open)) failToMenu('Verbindungsfehler', 'PeerJS: ' + (err && err.type || err));
+    if (!done) { if (err && err.type === 'peer-unavailable') notFound = true; fallback(err && err.type || 'Fehler'); }
+    else console.warn('PeerJS-Fehler (Client):', err);
   });
+}
+/** Schritt 2: über einen öffentlichen Relay-Broker (funktioniert auch hinter strengen Routern) */
+function clientTryRelay(code, aid, bi, notFound) {
+  if (Net.attempt !== aid || Net.role !== 'client') return;
+  if (!relayAvailable() || bi >= RELAY_BROKERS.length) {
+    if (notFound) failToMenu('Raum nicht gefunden', 'Es gibt keinen offenen Raum mit dem Code „' + code + '“. Ist der Host noch in der Lobby?');
+    else failToMenu('Keine Verbindung', 'Der Raum „' + code + '“ konnte nicht erreicht werden. Ist der Host noch in der Lobby? Sonst blockiert evtl. eine Firewall (Schul-/Firmennetz) – dann Handy-Hotspot probieren.');
+    return;
+  }
+  setLobbyStatus('Direktverbindung nicht möglich – verbinde über Relay ' + (bi + 1) + ' …');
+  const cid = randId();
+  let welcomed = false, finished = false, client;
+  try { client = mqtt.connect(RELAY_BROKERS[bi], { clientId: 'smc_' + cid, connectTimeout: 8000, reconnectPeriod: 2000, clean: true }); }
+  catch (e) { clientTryRelay(code, aid, bi + 1, notFound); return; }
+  Net.relays.push(client);
+  const vc = makeVConn('relay',
+    msg => client.publish(relayTopicHost(code), JSON.stringify({ f: cid, d: msg })),
+    () => { try { client.end(true); } catch (e) { /* egal */ } });
+  Net.hostConn = vc;
+  const next = () => {
+    if (finished || welcomed) return;
+    finished = true;
+    clearTimeout(timer);
+    if (Net.hostConn === vc) Net.hostConn = null;
+    vc.open = false;
+    try { client.end(true); } catch (e) { /* egal */ }
+    clientTryRelay(code, aid, bi + 1, notFound);
+  };
+  const timer = setTimeout(next, 9000);
+  vc.on('close', () => { if (Net.hostConn === vc && welcomed) hostLost(); });
+  client.on('connect', () => {
+    if (Net.attempt !== aid) return;
+    client.subscribe(relayTopicClient(code, cid), err => { if (err) next(); else vc.send(helloMsg()); });
+  });
+  client.on('message', (topic, payload) => {
+    if (Net.hostConn !== vc) return;
+    let d;
+    try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+    if (d && d.t === 'welcome') { welcomed = true; Net.via = 'Relay'; clearTimeout(timer); }
+    clientOnData(d);
+  });
+  client.on('error', () => { if (!welcomed) next(); });
 }
 function hostLost() {
   if (Net.role !== 'client') return;
@@ -1846,8 +1987,9 @@ function clientOnData(d) {
   switch (d.t) {
     case 'welcome':
       Net.myNum = d.num;
+      Net.joined = true;
       clearTimeout(Net.joinTimer);
-      setLobbyStatus('Verbunden! Warte, bis der Host das Spiel startet …');
+      setLobbyStatus('Verbunden (' + (Net.via || 'direkt') + ')! Warte, bis der Host das Spiel startet …');
       break;
     case 'lobby':
       Net.lobby = (d.players || []).map(a => ({ num: a[0], name: a[1], cls: a[2] }));
@@ -2926,8 +3068,8 @@ function renderLobby() {
   el('lobbyCount').textContent = Net.lobby.length;
   const isHost = Net.role === 'host';
   el('btnStart').classList.toggle('hidden', !isHost);
-  el('btnStart').disabled = !isHost || !Net.code;
-  el('btnCopyCode').disabled = Net.role === 'host' && !Net.code;
+  el('btnStart').disabled = !isHost || !Net.ready;
+  el('btnCopyCode').disabled = Net.role === 'host' && !Net.ready;
 }
 
 /* --- Level-up-Karten --- */
@@ -3118,7 +3260,10 @@ function bindUI() {
   window.addEventListener('blur', () => keys.clear());
   window.addEventListener('resize', resize);
   window.addEventListener('pointerdown', () => Sfx.init(), { once: true });
-  window.addEventListener('beforeunload', () => { if (Net.role === 'host') broadcast({ t: 'bye' }); });
+  window.addEventListener('beforeunload', () => {
+    if (Net.role === 'host') broadcast({ t: 'bye' });
+    else if (Net.role === 'client') netSendHost({ t: 'bye' });
+  });
 }
 
 /* =====================================================================

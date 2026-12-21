@@ -1725,7 +1725,8 @@ function killTroll(t, src) {
     if (boss2) { spawnMeat(t.x + 30, t.y); spawnMeat(t.x - 30, t.y); ev('b', 28); ev('s', 22, 220); }
     else ev('s', 16, 100);
   } else {
-    if (Math.random() < (t.afx0 ? d.gold * 2 + 0.3 : d.gold) * gm) spawnGold(t.x, t.y);
+    if (Math.random() < (t.afx0 ? d.gold * 2 + 0.12 : d.gold) * gm / (1 + G.time / 60 * 0.4))   // spät sterben viel mehr Trolle
+      spawnGold(t.x, t.y);
     if (Math.random() < 0.004) spawnMeat(t.x, t.y);
   }
   // Lebensraub
@@ -2114,6 +2115,8 @@ function spawnGem(x, y, v) {
   G.gems.push({ x, y, v, vx: Math.cos(a) * s, vy: Math.sin(a) * s, tgt: null, sp: 0 });
 }
 function spawnGold(x, y) {
+  // Höchstens 150 Säcke am Boden: weitere zählen zu einem vorhandenen Sack dazu
+  if (G.golds.length >= 150) { const g = pick(G.golds); g.v = (g.v || 1) + 1; return; }
   const a = Math.random() * TAU, s = rand(60, 180);
   G.golds.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, tgt: null, sp: 0 });
 }
@@ -2138,7 +2141,7 @@ function updatePickups(dt) {
     }
   };
   step(G.gems, (g, p) => { addXP(g.v * p.xpMul); ev('g', p.num, g.v); });
-  step(G.golds, (g) => { G.goldRun++; ev('G', r1(g.x), r1(g.y)); });
+  step(G.golds, (g) => { G.goldRun += g.v || 1; ev('G', r1(g.x), r1(g.y)); });
   step(G.meats, (g, p) => { p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.3); ev('E', r1(g.x), r1(g.y), p.num); });
 }
 
@@ -2340,7 +2343,7 @@ function endRun(win, reason) {
   if (!G || G.over) return;
   G.over = true;
   clearRunSave(G.runId); // beendeter Run kann nicht mehr fortgesetzt werden
-  if (win) { G.goldRun += G.golds.length; G.golds.length = 0; } // restliches Gold automatisch einsammeln
+  if (win) { for (const g of G.golds) G.goldRun += g.v || 1; G.golds.length = 0; } // restliches Gold automatisch einsammeln
   const res = {
     win, reason: reason || (win ? 'Der Sackmeister ist gefallen!' : ''),
     time: Math.round(G.time), level: G.level, kills: G.kills, gold: G.goldRun, combo: G.bestCombo,
@@ -2371,7 +2374,7 @@ function serializeRun() {
     })),
     trolls: G.trolls.filter(t => !t.dead).map(t => [t.ti, R(t.x), R(t.y), R(t.hp), R(t.maxHp), t.phase, R(t.stompCd), R(t.summonCd), t.afx0 | 0, t.shN | 0]),
     gems: G.gems.map(g => [R(g.x), R(g.y), g.v]),
-    golds: G.golds.map(g => [R(g.x), R(g.y)]),
+    golds: G.golds.map(g => [R(g.x), R(g.y), g.v || 1]),
     opts: G.opts, kt: G.killsByType, world: worldSerialize()
   };
 }
@@ -2466,7 +2469,7 @@ function restoreRun(data, defs) {
   }
   for (const a of arr(data.golds).slice(0, 200)) {
     if (!Array.isArray(a)) continue;
-    G.golds.push({ x: num(a[0], ARENA / 2), y: num(a[1], ARENA / 2), vx: 0, vy: 0, tgt: null, sp: 0 });
+    G.golds.push({ x: num(a[0], ARENA / 2), y: num(a[1], ARENA / 2), v: Math.max(1, num(a[2], 1) | 0), vx: 0, vy: 0, tgt: null, sp: 0 });
   }
   G.alive = G.players.filter(p => !p.down);
 }
@@ -6364,7 +6367,7 @@ function render(dt) {
     if (V.shieldT > 0 || V.rushT > 0) for (const p of V.players) if (!p.down) drawPerkAura(p, V, time);
     for (const g of V.meats) drawMeat(g, time);
     for (const g of V.gems) if (g.x > vx0 && g.x < vx1 && g.y > vy0 && g.y < vy1) drawGem(g, time);
-    for (const g of V.golds) drawSack(g.x, g.y, time);
+    for (const g of V.golds) if (g.x > vx0 && g.x < vx1 && g.y > vy0 && g.y < vy1) drawSack(g.x, g.y, time);
     ctx.globalAlpha = fxA;
     for (const m of V.meteors) drawMeteor(m, time);
     if (Net.role === 'client') { for (const w of V.pets) drawPet(w, time); }

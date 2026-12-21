@@ -12,6 +12,7 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 - Minute 10: der Endboss **Sackmeister** mit vier Phasen (Ansturm-Serien, Spiral-Salven, Bodenrisse, Sog, Schatten-Klone, Wut-Modus).
 - **Evolutionen:** Waffe auf Stufe 5 + passende Passive = Superwaffe (steht auf der Karte).
 - **Karten:** Einmal-Perks, verfluchte Karten (starker Bonus, harter Nachteil), Karten bannen oder aufheben.
+- **Bewegungs-Karten** (selten, je einmal pro Run): Dash, Blinzelsprung (Teleport mit Explosion), Himmelssprung (über die Horde, Schockwelle bei der Landung), Rückenwind (schneller, solange man nicht stehen bleibt).
 - **Synergien:** Eis + Blitz zersplittert, Feuer + Dornen explodiert.
 - **Karte:** Wald, Sumpf, Schneeberg und Trollhöhle mit Truhen, Altären, Fässern, Fallen und einem Händler.
 - **Ereignisse:** Blutmond, Nebel, fliehender Goldtroll.
@@ -27,12 +28,13 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 | Q | Ultimate (lädt durch Kills) |
 | 1 / 2 / 3 / 4 oder Klick | Level-up-Karte wählen (4 = gehaltene Karte), beim Händler kaufen |
 | R / X / H | Karten neu würfeln / Karte bannen / Karte halten |
+| F oder Umschalt / C / V | Dash / Blinzelsprung / Himmelssprung (nur mit der passenden Karte) |
 | E | Altar benutzen |
 | 5–8 / G | Emotes / Marker setzen |
 | Esc / P oder Pause-Knopf | Pause (im Multiplayer für das ganze Team) |
 | M | Ton an/aus |
 
-Gamepad: linker Stick, A Fähigkeit, X/RT Ultimate, LB benutzen, Y neu würfeln, B/Start Pause.
+Gamepad: linker Stick, A Fähigkeit, X/RT Ultimate, LB benutzen, RB Dash, LT Blinzelsprung, rechter Stick gedrückt Himmelssprung, Y neu würfeln, B/Start Pause.
 
 ## Multiplayer
 

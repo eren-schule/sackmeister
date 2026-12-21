@@ -239,7 +239,7 @@
         </div>
       </div>
       <div id="statsBox" class="stats"></div>
-      <div class="hint">WASD/Pfeile: laufen · Leertaste: Fähigkeit · Q: Ultimate · 1/2/3: Karte · R: Neuwurf · X: verbannen · H: halten · E: benutzen · 5–8: Emotes · G: Marker · Esc/P: Pause · M: Ton · Gamepad geht auch</div>
+      <div class="hint">WASD/Pfeile: laufen · Leertaste: Fähigkeit · Q: Ultimate · 1/2/3: Karte · R: Neuwurf · X: verbannen · H: halten · E: benutzen · F/C/V: Bewegungs-Karten · 5–8: Emotes · G: Marker · Esc/P: Pause · M: Ton · Gamepad geht auch</div>
     </div>
   </div>
 
@@ -733,7 +733,7 @@ const Sfx = {
    4) EINGABE
    ===================================================================== */
 const keys = new Set();
-const input = { abil: false, ult: false, padX: 0, padY: 0 };
+const input = { abil: false, ult: false, mv: '', padX: 0, padY: 0 };
 
 function readMoveInput() {
   let ix = 0, iy = 0;
@@ -824,7 +824,7 @@ function makePlayer(def, idx, total) {
     pendingLevels: 0, offer: null, rerolls: def.shop.reroll || 0,
     kills: 0, dmgDone: 0, revives: 0, dmgTaken: 0, healed: 0, downs: 0,
     evo: {}, ult: 0, skin: def.skin | 0,
-    ultT: 0, ultAcc: 0, ultBud: 0, souls: 0, curses: {}, banish: 2, banned: [], hold: '', offHold: '', eArea: 0, eMulti: 0, hurtMul: 1,
+    ultT: 0, ultAcc: 0, ultBud: 0, souls: 0, curses: {}, moves: {}, mvCd: {}, mvAt: {}, banish: 2, banned: [], hold: '', offHold: '', eArea: 0, eMulti: 0, hurtMul: 1,
     spd: 230, dmgMul: 1, cdMul: 1, magnet: 95, armor: 0, xpMul: 1
   };
   p.rx = p.x; p.ry = p.y;
@@ -943,6 +943,7 @@ function hostPlayerTick(p, dt) {
   if (p.invuln > 0) p.invuln -= dt;
   if (p.abilCd > 0) p.abilCd -= dt;
   if (p.flash > 0) p.flash -= dt;
+  hostMoveTick(p, dt);
   if (p.down) return;
   // Klingensprint: Trolle auf dem Weg nehmen Schaden
   if (p.dashHit > 0 && p.dashSet) {
@@ -2207,6 +2208,9 @@ function rollCards(p, extra) {
   // verfluchte Karte: starker Bonus, dauerhafter Nachteil
   const curses = CURSE_KEYS.map(k => 'c:' + k).filter(id => cardUsable(p, id) && !ban(id));
   if (G.level >= 4 && curses.length && R() < 0.07) put(from(curses));
+  // Bewegungs-Karte: selten, jede nur einmal pro Run
+  const moves = MOVE_KEYS.map(k => 'm:' + k).filter(id => cardUsable(p, id) && !ban(id));
+  if (G.level >= 3 && moves.length && R() < 0.05) put(from(moves));
   const fillers = ['heal', 'gold'];
   let fi = 0;
   while (out.length < 3) out.push(fillers[fi++ % 2]);
@@ -2229,6 +2233,7 @@ function applyCard(p, idx) {
   else if (k === 'e') {
     if (cardUsable(p, id)) { p.evo[v] = true; ev('cN', p.num, WEAPON_KEYS.indexOf(v)); }
   } else if (k === 'c') { if (CURSES[v]) p.curses[v] = true; }
+  else if (k === 'm') { if (MOVES[v]) p.moves[v] = true; }
   else if (id === 'warcry') {
     if (G.warcry < 5) { G.warcry++; for (const q of G.players) recalcPlayer(q); ev('b', 2); }
   } else if (PERKS.includes(id)) applyPerk(p, id);
@@ -2489,9 +2494,10 @@ function localControl(dt) {
   let [ix, iy] = readMoveInput();
   coopGhostControl(me, ix, iy, dt);
   if (me.down) { ix = 0; iy = 0; me.dashT = 0; }
+  moveLocal(me, ix, iy, dt);
   let vx, vy;
   if (me.dashT > 0) { me.dashT -= dt; vx = me.dashVx; vy = me.dashVy; }
-  else { const sm = worldSpeedMul(me.x, me.y); vx = ix * me.spd * sm; vy = iy * me.spd * sm; }
+  else { const sm = worldSpeedMul(me.x, me.y) * moveSpeed(me); vx = ix * me.spd * sm; vy = iy * me.spd * sm; }
   const kd = Math.exp(-dt * 9);
   me.x = clamp(me.x + (vx + me.kvx) * dt, 30, ARENA - 30);
   me.y = clamp(me.y + (vy + me.kvy) * dt, 30, ARENA - 30);
@@ -2519,6 +2525,7 @@ function tryAbility(me, ix, iy) {
 function smoothPlayers(list, dt) {
   const k = 1 - Math.exp(-dt * 14);
   for (const p of list) {
+    moveFX(p, dt);
     if (p.num === Net.myNum) { p.rx = p.x; p.ry = p.y; }
     else {
       const ox = p.rx, oy = p.ry;
@@ -2977,6 +2984,7 @@ function cardUsable(p, id) {
   if (k === 'p') return !!PASSIVES[v] && p.pass[v] < 5;
   if (k === 'e') return !!EVOS[v] && !p.evo[v] && p.weapons[v] >= 5 && p.pass[EVOS[v].need] >= 1;
   if (k === 'c') return !!CURSES[v] && !p.curses[v];
+  if (k === 'm') return !!MOVES[v] && !p.moves[v];
   if (id === 'warcry') return G.warcry < 5;
   return PERKS.includes(id) || id === 'heal' || id === 'gold';
 }
@@ -3007,12 +3015,14 @@ function hostHold(p, i) {
 
 /* --- Speichern --- */
 function combatSerPlayer(p) {
-  return { c: Object.keys(p.curses), b: p.banish, n: p.banned.slice(), h: p.hold || p.offHold || '', s: p.souls | 0 };
+  return { c: Object.keys(p.curses), b: p.banish, n: p.banned.slice(), h: p.hold || p.offHold || '', s: p.souls | 0, m: MOVE_KEYS.filter(k => p.moves[k]) };
 }
 function combatRestorePlayer(p, d) {
   if (!d || typeof d !== 'object') return;
   p.curses = {};
   if (Array.isArray(d.c)) for (const k of d.c) if (CURSE_KEYS.includes(k)) p.curses[k] = true;
+  p.moves = {};
+  if (Array.isArray(d.m)) for (const k of d.m) if (MOVE_KEYS.includes(k)) p.moves[k] = true;
   p.banish = clamp(d.b | 0, 0, 9);
   p.banned = Array.isArray(d.n) ? d.n.filter(x => typeof x === 'string').slice(0, 12) : [];
   p.hold = typeof d.h === 'string' && d.h && cardUsable(p, d.h) ? d.h : '';
@@ -4380,6 +4390,160 @@ function coopHUD(V, me, ox, oy, time) {
     W - 14, H - 72, 11, bad ? '#ff8a6a' : '#a8b8a0', 'right');
 }
 /* =====================================================================
+   BEWEGUNGS-KARTEN – selten, je einmal pro Run (Karten-ID 'm:<key>')
+   Der Besitzer bewegt sich selbst, der Host prüft Abklingzeit und wirkt Schaden.
+   ===================================================================== */
+const MOVES = {
+  dash:  { name: 'Dash',           icon: '💨', key: 'F', cd: 4,  desc: 'Blitzschneller Satz in Laufrichtung, dabei <b>unverwundbar</b>. 4 s Abklingzeit.' },
+  blink: { name: 'Blinzelsprung',  icon: '🌀', key: 'C', cd: 9,  desc: 'Teleportiert dich ein Stück nach vorn. Am alten Platz <b>explodiert</b> es. 9 s Abklingzeit.' },
+  leap:  { name: 'Himmelssprung',  icon: '🦘', key: 'V', cd: 11, desc: 'Spring <b>über die Horde</b>. Die Landung schleudert Trolle weg und betäubt sie. 11 s Abklingzeit.' },
+  wind:  { name: 'Rückenwind',     icon: '🍃', key: '',  cd: 0,  desc: 'Ohne Stopp laufen macht dich bis zu <b>35 % schneller</b>. Bei vollem Tempo rammst du Trolle weg. Ein Treffer bremst dich aus.' }
+};
+const MOVE_KEYS = Object.keys(MOVES), LEAP_T = 0.6, WIND_T = 2.5;
+const moveMask = p => MOVE_KEYS.reduce((m, k, i) => m | (p.moves[k] ? 1 << i : 0), 0) | (p.windH >= 1 ? 16 : 0);
+function moveFromMask(p, m) {
+  MOVE_KEYS.forEach((k, i) => { p.moves[k] = !!(m & (1 << i)); });
+  p.windFull = !!(m & 16);
+}
+/** Taste gedrückt? Wird im nächsten Schritt von moveLocal ausgeführt */
+function moveKey(code) {
+  const k = { KeyF: 'dash', ShiftLeft: 'dash', ShiftRight: 'dash', KeyC: 'blink', KeyV: 'leap' }[code];
+  if (!k) return false;
+  input.mv = k;
+  return true;
+}
+const moveSpeed = me => me.moves.wind ? 1 + 0.35 * (me.wind || 0) : 1;
+
+/* --- Besitzer: Bewegung sofort lokal --- */
+function moveLocal(me, ix, iy, dt) {
+  for (const k of MOVE_KEYS) if (me.mvCd[k] > 0) me.mvCd[k] -= dt;
+  if (me.down) { me.leapT = 0; me.wind = 0; input.mv = ''; return; }
+  if (me.moves.wind) {
+    if (me.flash > 0) me.wind = 0;
+    else me.wind = ix || iy ? Math.min(1, (me.wind || 0) + dt / WIND_T) : Math.max(0, (me.wind || 0) - dt * 4);
+  }
+  if (me.leapT > 0) { me.leapT -= dt; if (me.leapT <= 0) moveSend(me, 'land'); }
+  const k = input.mv;
+  input.mv = '';
+  if (!k || !me.moves[k] || me.mvCd[k] > 0 || me.leapT > 0) return;
+  let dx = ix, dy = iy;
+  if (!dx && !dy) dx = me.facing;
+  const l = Math.hypot(dx, dy) || 1;
+  dx /= l; dy /= l;
+  me.mvCd[k] = MOVES[k].cd;
+  const ox = me.x, oy = me.y;
+  if (k === 'dash') { me.dashT = 0.2; me.dashVx = dx * 1150; me.dashVy = dy * 1150; }
+  else if (k === 'leap') { me.dashT = me.leapT = LEAP_T; me.dashVx = dx * 560; me.dashVy = dy * 560; me.leapV = LEAP_T; }
+  else {
+    me.dashT = 0;
+    me.x = clamp(me.x + dx * 330, 30, ARENA - 30); me.y = clamp(me.y + dy * 330, 30, ARENA - 30);
+    me.rx = me.x; me.ry = me.y;
+  }
+  moveSend(me, k, ox, oy);
+}
+function moveSend(me, k, ox, oy) {
+  const d = { t: 'mv', k, x: r1(me.x), y: r1(me.y), ox: r1(ox === undefined ? me.x : ox), oy: r1(oy === undefined ? me.y : oy) };
+  if (Net.role === 'client') netSendHost(d);
+  else hostMove(me, d);
+}
+
+/* --- Host: Wirkung --- */
+function hostMove(p, d) {
+  if (!p || p.down || !G || G.over || ![d.x, d.y, d.ox, d.oy].every(Number.isFinite)) return;
+  const k = d.k, x = clamp(d.x, 30, ARENA - 30), y = clamp(d.y, 30, ARENA - 30);
+  if (k === 'land') {
+    if (!p.leapOn) return;
+    p.leapOn = false; p.x = x; p.y = y;
+    const R = 185 * p.area;
+    queryGrid(x, y, R, t => {
+      const dx = t.x - x, dy = t.y - y, dd = dx * dx + dy * dy, rr = R + t.def.r;
+      if (t.dead || dd > rr * rr) return;
+      const l = Math.sqrt(dd) || 1;
+      t.stunT = Math.max(t.stunT, t.def.boss ? 0.2 : 0.9);
+      damageTroll(t, 30 * ultScale() * p.dmgMul, p, dx / l * 620, dy / l * 620);
+    });
+    ev('w', r1(x), r1(y), r1(R), 1); ev('s', 9, 30);
+    return;
+  }
+  if (!MOVE_KEYS.includes(k) || !MOVES[k].cd || !p.moves[k]) return;
+  // Echtzeit statt Spielzeit: die Zeitlupe beim Level-up darf Gäste nicht ausbremsen
+  const now = performance.now();
+  if (p !== localPlayer() && now < (p.mvAt[k] || 0)) return;
+  p.mvAt[k] = now + (MOVES[k].cd - 0.6) * 1000;
+  p.x = x; p.y = y; p.windX = undefined;
+  if (k === 'dash') p.invuln = Math.max(p.invuln, 0.35);
+  else if (k === 'leap') { p.leapOn = true; p.invuln = Math.max(p.invuln, LEAP_T + 0.25); }
+  else {
+    p.invuln = Math.max(p.invuln, 0.4);
+    const ox = clamp(d.ox, x - 340, x + 340), oy = clamp(d.oy, y - 340, y + 340);
+    queueExplosion(ox, oy, 130 * p.area, 34 * ultScale() * p.dmgMul, p, 0);
+    ev('mB', p.num, r1(ox), r1(oy), r1(x), r1(y));
+    return;
+  }
+  ev(k === 'dash' ? 'mD' : 'mJ', p.num);
+}
+/** Rückenwind: der Host misst das Lauftempo selbst und rammt bei vollem Tempo Trolle weg */
+function hostMoveTick(p, dt) {
+  if (p.down) { p.leapOn = false; p.windH = 0; return; }
+  if (!p.moves.wind) return;
+  if (p.hurtT > 1.8) p.windH = 0;
+  p.windT = (p.windT || 0) + dt;
+  if (p.windT < 0.2) return;
+  const moved = p.windX === undefined ? 999 : Math.hypot(p.x - p.windX, p.y - p.windY);
+  p.windH = moved > 110 * p.windT ? Math.min(1, (p.windH || 0) + p.windT / WIND_T) : 0;
+  p.windT = 0; p.windX = p.x; p.windY = p.y;
+  if (p.windH < 1) return;
+  queryGrid(p.x, p.y, 62, t => {
+    if (t.dead || t.def.boss || t.def.mini) return;
+    const dx = t.x - p.x, dy = t.y - p.y, rr = 44 + t.def.r, dd = dx * dx + dy * dy;
+    if (dd > rr * rr) return;
+    const l = Math.sqrt(dd) || 1;
+    damageTroll(t, 7 * ultScale() * p.dmgMul, p, dx / l * 380, dy / l * 380);
+  });
+}
+
+/* --- Darstellung --- */
+function moveEvent(e) {
+  if (e[0] !== 'mD' && e[0] !== 'mJ' && e[0] !== 'mB') return false;
+  const p = findPlayerView(e[1]);
+  if (e[0] === 'mB') {
+    const cols = ['#c89aff', '#ffffff', '#7a5ae0'];
+    burst(e[2], e[3], cols, 22, 240, 4); burst(e[4], e[5], cols, 22, 240, 4);
+    if (p && e[1] !== Net.myNum) { p.x = p.rx = e[4]; p.y = p.ry = e[5]; }
+    if (isNear(e[4], e[5])) Sfx.play('zap');
+    return true;
+  }
+  if (!p) return true;
+  if (e[0] === 'mJ' && e[1] !== Net.myNum) p.leapV = LEAP_T;
+  burst(p.x, p.y, ['#ffffff', '#cfe8ff', '#a8b0b8'], 18, 220, 3.5);
+  if (isNear(p.x, p.y)) Sfx.play('dash');
+  return true;
+}
+/** Sprunghöhe in Pixeln */
+const leapHeight = p => p.leapV > 0 ? Math.sin((1 - p.leapV / LEAP_T) * Math.PI) * 95 : 0;
+function moveFX(p, dt) {
+  if (p.leapV > 0) p.leapV -= dt;
+  const full = Net.role === 'client' ? p.windFull : p.windH >= 1;
+  if (!p.down && ((full && p.moves.wind) || p.dashT > 0) && Math.random() < dt * 40) addPart(p.rx + rand(-10, 10), p.ry + rand(-14, 14), rand(-20, 20), rand(-30, 10), 0.35, 4, pick(['#ffffff', '#cfe8ff', '#a8f0c0']));
+}
+function moveHUD(me, x, y, time) {
+  for (const k of MOVE_KEYS) {
+    if (!me.moves[k]) continue;
+    const m = MOVES[k], R = 19, f = m.cd ? clamp((me.mvCd[k] || 0) / m.cd, 0, 1) : 1 - (me.wind || 0);
+    circ(x, y, R, 'rgba(0,0,0,0.65)');
+    if (f > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - f)); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.strokeStyle = 'rgba(140,220,255,' + (0.6 + 0.4 * Math.sin(time * 6)) + ')'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.stroke();
+    }
+    text(m.icon, x, y, 17, '#fff', 'center', false);
+    if (m.key) text(f > 0 ? Math.ceil(me.mvCd[k]) + 's' : m.key, x, y + R + 8, 11, f > 0 ? '#aaa' : '#8cdcff');
+    x += 50;
+  }
+}
+/* =====================================================================
    6) EFFEKTE – rein lokal, werden über Ereignisse ausgelöst
    ===================================================================== */
 const FX = {
@@ -4601,7 +4765,7 @@ function handleEvent(e) {
     }
     case 'H': for (let i = 0; i < 8; i++) addPart(e[1] + rand(-14, 14), e[2] + rand(-10, 10), rand(-20, 20), rand(-90, -40), 0.7, 4, pick(['#9fffb0', '#5ae07a', '#ffffff'])); break;
     case 'm': toast(String(e[1])); break;
-    default: if (!combatEvent(e) && !worldEvent(e)) coopEvent(e); break;
+    default: if (!combatEvent(e) && !worldEvent(e) && !moveEvent(e)) coopEvent(e); break;
   }
 }
 
@@ -4881,6 +5045,7 @@ function hostOnData(conn, d) {
     case 'ult': if (p && !p.down && G && !G.over) hostUlt(p); break;
     case 'banish': if (p && G && !G.over) hostBanish(p, d.i | 0); break;
     case 'hold': if (p && G && !G.over) hostHold(p, d.i | 0); break;
+    case 'mv': hostMove(p, d); break;
     case 'wact': if (p && G && !G.over) worldAct(p, d.a); break;
     case 'co': if (p && G && !G.over) coopAct(p, d); break;
     case 'bye': hostDropConn(conn, 'hat das Spiel verlassen.'); break;
@@ -4951,7 +5116,7 @@ function buildCommon() {
       p.weapons.orbit, p.weapons.chain, p.weapons.shock, p.weapons.thorn, p.weapons.axe,
       p.invuln > 0 ? 1 : 0, r1(p.abilCdMax * 10), p.kills, p.eMulti, p.eArea,
       p.weapons.fire, p.weapons.boom, p.weapons.meteor, p.weapons.wolf, p.weapons.frost,
-      evoMask(p), Math.floor(p.ult), p.skin, p.stat || 0]);
+      evoMask(p), Math.floor(p.ult), p.skin, p.stat || 0, moveMask(p)]);
   }
   const st = [];
   for (const s of G.stomps) st.push(r1(s.x), r1(s.y), s.r, r1(s.t * 100), r1(s.max * 100));
@@ -5220,7 +5385,7 @@ function makeViewPlayer(num, name, cls, idx, total, sx, sy) {
   return {
     num, name, cls: CLASSES[cls] ? cls : 'klinge', x, y, rx: x, ry: y, kvx: 0, kvy: 0, dashT: 0, dashVx: 0, dashVy: 0,
     hp: 100, maxHp: 100, down: false, rev: 0, flash: 0, invuln: 0, multiL: 0, areaL: 0,
-    weapons: Object.fromEntries(WEAPON_KEYS.map(k => [k, 0])), evo: {}, ult: 0, skin: 0, stat: 0,
+    weapons: Object.fromEntries(WEAPON_KEYS.map(k => [k, 0])), evo: {}, moves: {}, mvCd: {}, ult: 0, skin: 0, stat: 0,
     spd: 230, abilCdMax: CLASSES[cls] ? CLASSES[cls].cd : 5, abilCdLocal: 0, facing: 1, anim: 0, moving: false, kills: 0
   };
 }
@@ -5325,7 +5490,7 @@ function applySnapshot(s) {
     p.invuln = e[13] ? 0.2 : 0; p.abilCdMax = e[14] / 10; p.kills = e[15];
     p.multiL = e[16] | 0; p.areaL = e[17] | 0;
     p.weapons.fire = e[18] | 0; p.weapons.boom = e[19] | 0; p.weapons.meteor = e[20] | 0; p.weapons.wolf = e[21] | 0; p.weapons.frost = e[22] | 0;
-    p.evo = evoFromMask(e[23] | 0); p.ult = e[24] | 0; p.skin = e[25] | 0; p.stat = e[26] | 0;
+    p.evo = evoFromMask(e[23] | 0); p.ult = e[24] | 0; p.skin = e[25] | 0; p.stat = e[26] | 0; moveFromMask(p, e[27] | 0);
     if (num === Net.myNum) {
       // eigene Position bleibt lokal – außer beim Umfallen (Host entscheidet, wo man liegt)
       if (p.down && !wasDown) { p.x = e[1]; p.y = e[2]; p.rx = p.x; p.ry = p.y; }
@@ -5875,6 +6040,7 @@ function drawPlayer(p, time) {
   ctx.save();
   ctx.translate(p.rx, p.ry);
   ell(0, r * 0.9, r * 0.95, r * 0.38, 'rgba(0,0,0,0.4)');
+  if (p.leapV > 0 && !p.down) { const h = leapHeight(p), z = 1 + h / 190; ctx.translate(0, -h); ctx.scale(z, z); }
   if (p.down) { ctx.globalAlpha = 0.85; ctx.translate(0, r * 0.4); ctx.rotate(-Math.PI / 2); }
   else if (p.invuln > 0 && Math.floor(time * 20) % 2 === 0) ctx.globalAlpha = 0.55;
   const bob = p.down ? 0 : (p.moving ? Math.abs(Math.sin(p.anim)) * 3.5 : Math.sin(time * 2.5) * 0.8);
@@ -6239,7 +6405,7 @@ function drawDownRing(p, time) {
 }
 /** Name + HP-Balken scharf in Bildschirm-Koordinaten */
 function drawNameTag(p, time, isMe, ox, oy) {
-  const x = Math.round(p.rx * SCALE + ox), y = Math.round((p.ry - 46) * SCALE + oy);
+  const x = Math.round(p.rx * SCALE + ox), y = Math.round((p.ry - 46 - leapHeight(p) * 1.25) * SCALE + oy);
   const c = CLASSES[p.cls] || CLASSES.klinge;
   text(p.name, x, y - 10 * SCALE, 13 * SCALE, isMe ? '#ffffff' : c.color);
   const w = Math.round(46 * SCALE), h = Math.max(4, Math.round(5 * SCALE)), f = clamp(p.hp / Math.max(1, p.maxHp), 0, 1);
@@ -6338,10 +6504,11 @@ function render(dt) {
     // Trolle und Spieler nach y sortiert zeichnen
     const ents = [];
     for (const t of V.trolls) if (t.x > vx0 - 80 && t.x < vx1 + 80 && t.y > vy0 - 80 && t.y < vy1 + 80) ents.push(t);
-    for (const p of V.players) ents.push(p);
+    for (const p of V.players) if (!(leapHeight(p) > 0)) ents.push(p);
     worldDrawObjects(V, time, vx0, vy0, vx1, vy1);
     ents.sort((a, b) => (a.def ? a.y : a.ry) - (b.def ? b.y : b.ry));
     for (const e of ents) { if (e.def) drawTroll(e, time); else drawPlayer(e, time); ctx.globalAlpha = 1; }
+    for (const p of V.players) if (leapHeight(p) > 0) { drawPlayer(p, time); ctx.globalAlpha = 1; }   // Springende über der Horde
     for (const a of V.axes) drawAxe(a);
   } else {
     for (const t of MENU_TROLLS) drawTroll(t, time);
@@ -6563,6 +6730,7 @@ function drawHUD(V, me, ox, oy, time) {
     text(c.icon, cx, cy, 22, '#fff', 'center', false);
     text(c.ability + (cdF > 0 ? ' ' + Math.ceil(me.abilCdLocal) + 's' : ''), cx + R + 10, cy - 7, 13, cdF > 0 ? '#aaa' : '#f4c35a', 'left');
     text('LEERTASTE', cx + R + 10, cy + 10, 10, '#bbb', 'left');
+    moveHUD(me, cx, cy - 68, time);
     if (me.down) {
       const solo = V.players.length <= 1;
       text('Du liegst am Boden!', W / 2, H * 0.62, 30, '#ff6a5a', 'center', true, true);
@@ -7027,7 +7195,7 @@ function metaEndScreen(res) {
 }
 
 /* --- Gamepad --- */
-const PAD_BTNS = [0, 1, 2, 3, 4, 7, 9, 14, 15];
+const PAD_BTNS = [0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15];
 const metaPad = { prev: [], on: false, sel: 0, lv: null, wait: 0 };
 function metaPadMark() {
   const cards = el('lvCards').children;
@@ -7071,6 +7239,7 @@ function metaTick(dt) {
   } else if (h(0)) input.abil = true;
   if (h(2) || h(7)) input.ult = true;
   if (h(4)) worldKey('KeyE');
+  if (h(5)) moveKey('KeyF'); else if (h(6)) moveKey('KeyC'); else if (h(11)) moveKey('KeyV');
 }
 /* =====================================================================
    10) BENUTZEROBERFLÄCHE
@@ -7277,6 +7446,7 @@ function cardInfo(id, cur) {
   }
   if (k === 'e' && EVOS[v]) return { icon: EVOS[v].icon, name: EVOS[v].name, evo: true, lv: '★ EVOLUTION: ' + WEAPONS[v].name + ' ★', desc: EVOS[v].desc };
   if (k === 'c' && CURSES[v]) return { icon: CURSES[v].icon, name: CURSES[v].name, curse: true, lv: 'VERFLUCHT · dauerhaft', desc: '<b>' + CURSES[v].good + '</b><br><span class="bad">Aber: ' + CURSES[v].bad + '</span>' };
+  if (k === 'm' && MOVES[v]) return { icon: MOVES[v].icon, name: MOVES[v].name, rare: true, lv: 'BEWEGUNG' + (MOVES[v].key ? ' · Taste ' + MOVES[v].key : ' · passiv'), desc: MOVES[v].desc };
   if (id === 'warcry') return { icon: '📯', name: 'Kriegsruf', rare: true, lv: 'Seltene Team-Karte · ' + cur + '/5', desc: '+10 % Schaden für das <b>ganze Team</b>!' };
   if (id === 'vacuum') return { icon: '🧲', name: 'Trollmagnet', rare: true, lv: 'Seltene Karte · sofort', desc: 'Alle XP-Kristalle und Goldsäcke der <b>ganzen Karte</b> fliegen zu dir.' };
   if (id === 'nuke') return { icon: '💥', name: 'Bombenhagel', rare: true, lv: 'Seltene Karte · sofort', desc: 'Jeder normale Troll im weiten Umkreis <b>explodiert</b> – Kettenreaktion!' };
@@ -7533,7 +7703,7 @@ function bindUI() {
       if (e.code === 'Escape' || e.code === 'KeyP') { togglePause(); return; }
       if (e.code === 'Space' && !e.repeat) input.abil = true;
       if (e.code === 'KeyQ' && !e.repeat) input.ult = true;
-      if (!e.repeat && !pauseOpen && (worldKey(e.code) || coopKey(e.code))) return;
+      if (!e.repeat && !pauseOpen && (moveKey(e.code) || worldKey(e.code) || coopKey(e.code))) return;
     }
     keys.add(e.code);
   });

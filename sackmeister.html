@@ -934,7 +934,20 @@ function healPlayer(p, amt) {
   if (p.down || p.gone) return;
   p.hp = Math.min(p.maxHp, p.hp + amt * (p.hurtT > 0 ? 0.5 : 1));
 }
+/** Natürliche Regeneration: unter 50 % HP immer ein wenig, nach 2,5 s ohne Treffer deutlich schneller */
+const REGEN_WAIT = 2.5;
+function regenTick(p, dt) {
+  if (p.down || p.gone) { p.calmT = 0; return; }
+  p.calmT = (p.calmT || 0) + dt;
+  const low = p.hp < p.maxHp * 0.5, calm = p.calmT >= REGEN_WAIT;
+  if ((!calm && !low) || p.hp >= p.maxHp || (p.curses.blut && p.hp > p.maxHp * 0.3)) return;
+  p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (low ? (calm ? 0.04 : 0.008) : 0.012) * dt);
+  if (!calm) return;
+  p.regenFx = (p.regenFx || 0) + dt;
+  if (p.regenFx >= 1) { p.regenFx = 0; ev('H', r1(p.x), r1(p.y)); }
+}
 function hostPlayerTick(p, dt) {
+  regenTick(p, dt);
   if (p.iframes > 0) p.iframes -= dt;
   if (p.hurtT > 0) p.hurtT -= dt;
   if (p.bloodT > 0) p.bloodT -= dt;
@@ -1769,6 +1782,7 @@ function hurtPlayer(p, dmg, t, force) {
   p.dmgTaken += amount;
   p.iframes = 0.33;
   p.hurtT = 2;
+  p.calmT = 0;
   p.flash = 0.15;
   ev('h', p.num, amount);
   if (t && t.def.push) {

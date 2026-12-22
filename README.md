@@ -10,6 +10,7 @@ Solo oder im Coop mit 2–10 Spielern über Raum-Code (PeerJS, kein eigener Serv
 - Alle 2 Minuten ein Miniboss: Trollhäuptling, Sumpfhexe, Steinriese, Blutjäger.
 - Ab Minute 3 Elite-Trolle mit Eigenschaften (schnell, explosiv, Schild, Regeneration, Vampir), ab Minute 6 deutlich stärkere Trolle.
 - Minute 10: der Endboss **Sackmeister** mit vier Phasen (Ansturm-Serien, Spiral-Salven, Bodenrisse, Sog, Schatten-Klone, Wut-Modus).
+- **Regeneration:** Wer 2,5 Sekunden nicht getroffen wird, heilt von selbst, unter 50 % HP deutlich schneller. Unter 50 % HP heilt man auch im Kampf ein wenig.
 - **Evolutionen:** Waffe auf Stufe 5 + passende Passive = Superwaffe (steht auf der Karte).
 - **Karten:** Einmal-Perks, verfluchte Karten (starker Bonus, harter Nachteil), Karten bannen oder aufheben.
 - **Bewegungs-Karten** (selten, je einmal pro Run): Dash, Blinzelsprung (Teleport mit Explosion), Himmelssprung (über die Horde, Schockwelle bei der Landung), Rückenwind (schneller, solange man nicht stehen bleibt).
